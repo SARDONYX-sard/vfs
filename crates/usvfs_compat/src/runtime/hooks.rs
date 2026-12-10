@@ -37,6 +37,8 @@ pub struct Originals {
     pub nt_query_information_file: NtQueryInformationFileFn,
     pub nt_set_information_file: NtSetInformationFileFn,
     pub nt_query_object: NtQueryObjectFn,
+    /// Not hooked; used to deliver directory query APCs.
+    pub nt_queue_apc_thread: Option<NtQueueApcThreadFn>,
     pub create_process_internal_w: Option<CreateProcessInternalWFn>,
     pub get_module_file_name_w: Option<GetModuleFileNameWFn>,
 }
@@ -174,6 +176,8 @@ pub fn install() -> Result<(), String> {
                 )?,
                 "NtQueryObject",
             )?,
+            nt_queue_apc_thread: proc_address(ntdll, c"NtQueueApcThread")
+                .map(|f| std::mem::transmute::<*const c_void, NtQueueApcThreadFn>(f)),
             create_process_internal_w: prepare(
                 &mut hooks,
                 kbase,
@@ -727,7 +731,7 @@ unsafe extern "system" fn nt_query_directory_file(
         )
     };
     run(fallback, |rt, _| {
-        if apc.is_some() || !dir::supported_class(class) {
+        if !dir::supported_class(class) || !can_complete_inline(handle, apc, apc_ctx) {
             return None;
         }
         let d = rt.dirs.get(handle)?;
@@ -743,7 +747,9 @@ unsafe extern "system" fn nt_query_directory_file(
             restart: restart != 0,
         };
         // SAFETY: query pointers come from the caller.
-        Some(unsafe { dir::query(rt, &d, &q) })
+        let st = unsafe { dir::query(rt, &d, &q) };
+        queue_completion_apc(apc, apc_ctx, iosb, st);
+        Some(st)
     })
 }
 
@@ -770,9 +776,9 @@ unsafe extern "system" fn nt_query_directory_file_ex(
         )
     };
     run(fallback, |rt, _| {
-        if apc.is_some()
-            || !dir::supported_class(class)
+        if !dir::supported_class(class)
             || flags & SL_RETURN_ON_DISK_ENTRIES_ONLY != 0
+            || !can_complete_inline(handle, apc, apc_ctx)
         {
             return None;
         }
@@ -789,8 +795,59 @@ unsafe extern "system" fn nt_query_directory_file_ex(
             restart: flags & SL_RESTART_SCAN != 0,
         };
         // SAFETY: query pointers come from the caller.
-        Some(unsafe { dir::query(rt, &d, &q) })
+        let st = unsafe { dir::query(rt, &d, &q) };
+        queue_completion_apc(apc, apc_ctx, iosb, st);
+        Some(st)
     })
+}
+
+/// Can a directory query be answered synchronously from memory?
+///
+/// With an APC routine the result is delivered by queueing the APC. Without
+/// one, a non-null APC context on an asynchronous handle means an I/O
+/// completion port is waiting for a packet we cannot post: leave those to
+/// the original function.
+fn can_complete_inline(handle: HANDLE, apc: PIO_APC_ROUTINE, apc_ctx: *mut c_void) -> bool {
+    if apc.is_some() {
+        return originals().nt_queue_apc_thread.is_some();
+    }
+    if apc_ctx.is_null() {
+        return true;
+    }
+    let mut mode = 0u32;
+    let mut iosb: IO_STATUS_BLOCK = Default::default();
+    // SAFETY: valid out buffers of the requested size.
+    let st = unsafe {
+        (originals().nt_query_information_file)(
+            handle,
+            &mut iosb,
+            (&mut mode as *mut u32).cast(),
+            4,
+            FILE_MODE_INFORMATION_CLASS,
+        )
+    };
+    nt_success(st) && mode & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT) != 0
+}
+
+/// Deliver the completion APC of an inline-completed directory query, like
+/// the I/O manager does for every request that did not fail.
+fn queue_completion_apc(
+    apc: PIO_APC_ROUTINE,
+    apc_ctx: *mut c_void,
+    iosb: *mut IO_STATUS_BLOCK,
+    st: NTSTATUS,
+) {
+    let (Some(apc), Some(queue)) = (apc, originals().nt_queue_apc_thread) else {
+        return;
+    };
+    if nt_error(st) {
+        return;
+    }
+    // GetCurrentThread() pseudo handle.
+    let current_thread = -2isize as HANDLE;
+    // SAFETY: the routine and its arguments are the caller's, delivered on
+    // the calling thread exactly like a completed I/O request.
+    unsafe { queue(current_thread, apc, apc_ctx, iosb, 0) };
 }
 
 unsafe extern "system" fn nt_close(handle: HANDLE) -> NTSTATUS {
