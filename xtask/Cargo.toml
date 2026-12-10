@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Build automation (`cargo xtask dist`)"
+description = "Build and release automation (`cargo xtask dist`, `cargo xtask release`)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

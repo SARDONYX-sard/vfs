@@ -56,6 +56,19 @@ This builds both architectures in release mode (the targets come from
 `usvfs_proxy_x64.exe` and `usvfs_proxy_x86.exe` in `target/dist` (PDBs in
 `target/dist/pdb`). `--target <triple>` builds a single architecture.
 
+### Releasing
+
+```sh
+cargo xtask release patch          # or minor, major, or an exact 0.2.0
+git push --atomic origin HEAD 0.1.1
+```
+
+`release` sets the workspace version, refreshes `Cargo.lock`, commits
+`chore(release): X.Y.Z` and creates the tag `X.Y.Z`; pushing the tag runs the
+release workflow. Pass `--push` to push right away, or `--dry-run` to only
+print the new version. Releasing the current version (e.g. the first `0.1.0`)
+only creates the tag.
+
 ### Features
 
 | feature | default | description |
