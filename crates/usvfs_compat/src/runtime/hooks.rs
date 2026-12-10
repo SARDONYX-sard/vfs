@@ -1130,24 +1130,58 @@ unsafe fn rename_impl(
         call(info, length)
     };
 
-    if !nt_success(st) {
-        return Some(st);
-    }
-
     let dest_virtual = s.dos.clone();
     let real_dest = if redirected {
         nt_to_dos(&s.target)
     } else {
         dest_virtual.clone()
     };
-    let is_dir = match &src {
-        Some(t) => t.is_dir,
-        None => vfs_win::fs::dir_metadata(&real_dest).is_some(),
-    };
     let is_link = matches!(
         class,
         FILE_LINK_INFORMATION_CLASS | FILE_LINK_INFORMATION_EX_CLASS
     );
+
+    // The virtual paths are on one volume but the physical ones are not:
+    // the caller expects a rename to work, so move by copy + delete (usvfs
+    // does the same with SHFileOperation).
+    let mut emulated = false;
+    let st = if st == STATUS_NOT_SAME_DEVICE && !is_link {
+        let (src_virtual, src_real) = match &src {
+            Some(t) => (t.virtual_path.clone(), t.real_path.clone()),
+            None => {
+                let real = handle_dos_path(handle)?;
+                (real.clone(), real)
+            }
+        };
+        if same_drive(&src_virtual, &dest_virtual) {
+            let replace = if matches!(class, FILE_RENAME_INFORMATION_EX_CLASS) {
+                // SAFETY: the flags word is inside the caller's header.
+                let flags = unsafe { std::ptr::read_unaligned(p.cast::<u32>()) };
+                flags & FILE_RENAME_REPLACE_IF_EXISTS != 0
+            } else {
+                // SAFETY: as above (BOOLEAN ReplaceIfExists).
+                unsafe { *p != 0 }
+            };
+            let is_dir = match &src {
+                Some(t) => t.is_dir,
+                None => vfs_win::fs::dir_metadata(&src_real).is_some(),
+            };
+            emulated = true;
+            emulate_move(handle, &src_real, &real_dest, replace, is_dir)
+        } else {
+            st
+        }
+    } else {
+        st
+    };
+    if !nt_success(st) {
+        return Some(st);
+    }
+
+    let is_dir = match &src {
+        Some(t) => t.is_dir,
+        None => vfs_win::fs::dir_metadata(&real_dest).is_some(),
+    };
     debug!(
         "{} {} -> {} ({})",
         if is_link { "link" } else { "rename" },
@@ -1163,7 +1197,7 @@ unsafe fn rename_impl(
     if redirected {
         rt.record_change(&dest_virtual, Some(&real_dest), is_dir);
     }
-    if !is_link {
+    if !is_link && !emulated {
         let moved = Tracked {
             virtual_path: dest_virtual,
             real_path: real_dest,
@@ -1177,6 +1211,147 @@ unsafe fn rename_impl(
         }
     }
     Some(st)
+}
+
+/// Do two DOS paths name the same drive letter?
+fn same_drive(a: &[u16], b: &[u16]) -> bool {
+    let colon = b':' as u16;
+    a.len() >= 2
+        && b.len() >= 2
+        && a[1] == colon
+        && b[1] == colon
+        && vfs_path::fold_unit(a[0]) == vfs_path::fold_unit(b[0])
+}
+
+/// Physical DOS path of an open handle (`GetFinalPathNameByHandleW`; our own
+/// name translation is bypassed because the caller holds the hook guard).
+fn handle_dos_path(handle: HANDLE) -> Option<Vec<u16>> {
+    let mut buf = vec![0u16; 1024];
+    loop {
+        // SAFETY: valid handle from the caller and a writable buffer.
+        let n = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                0,
+            )
+        } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            buf.truncate(n);
+            break;
+        }
+        buf.resize(n + 1, 0);
+    }
+    let unc = vfs_path::utf16(r"\\?\UNC\");
+    let verbatim = vfs_path::utf16(r"\\?\");
+    Some(if buf.starts_with(&unc) {
+        let mut p = vec![SEP, SEP];
+        p.extend_from_slice(&buf[unc.len()..]);
+        p
+    } else if buf.starts_with(&verbatim) {
+        buf[verbatim.len()..].to_vec()
+    } else {
+        buf
+    })
+}
+
+/// Move `src` to `dst` on another volume by copying, then delete the source
+/// through the caller's handle (which has `DELETE` access, as every rename
+/// handle must). Directories are copied recursively and emptied first.
+fn emulate_move(handle: HANDLE, src: &[u16], dst: &[u16], replace: bool, is_dir: bool) -> NTSTATUS {
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+    let path = |p: &[u16]| PathBuf::from(std::ffi::OsString::from_wide(p));
+    let (src, dst) = (path(src), path(dst));
+    let status = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => STATUS_OBJECT_PATH_NOT_FOUND,
+        std::io::ErrorKind::AlreadyExists => STATUS_OBJECT_NAME_COLLISION,
+        _ => STATUS_ACCESS_DENIED,
+    };
+    if let Ok(m) = dst.symlink_metadata()
+        && (is_dir || !replace || m.is_dir())
+    {
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let copied = if is_dir {
+        copy_tree(&src, &dst).and_then(|()| empty_tree(&src))
+    } else {
+        copy_shared(&src, &dst)
+    };
+    if let Err(e) = copied {
+        debug!("cross-volume move {} failed: {e}", src.display());
+        return status(e);
+    }
+    let delete: u8 = 1;
+    let mut iosb: IO_STATUS_BLOCK = Default::default();
+    // SAFETY: FILE_DISPOSITION_INFORMATION is one BOOLEAN; valid handle.
+    let st = unsafe {
+        (originals().nt_set_information_file)(
+            handle,
+            &mut iosb,
+            (&delete as *const u8).cast(),
+            1,
+            FILE_DISPOSITION_INFORMATION_CLASS,
+        )
+    };
+    debug!(
+        "cross-volume move {} -> {}: {st:#x}",
+        src.display(),
+        dst.display()
+    );
+    st
+}
+
+/// Copy a file that the caller has open (share everything), keeping its
+/// modification time.
+fn copy_shared(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_ALL: u32 = 0x7;
+    let mut from = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_ALL)
+        .open(src)?;
+    let mut to = std::fs::File::create(dst)?;
+    std::io::copy(&mut from, &mut to)?;
+    if let Ok(t) = from.metadata().and_then(|m| m.modified()) {
+        let _ = to.set_modified(t);
+    }
+    Ok(())
+}
+
+fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let to = dst.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_tree(&e.path(), &to)?;
+        } else {
+            copy_shared(&e.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete everything inside `dir` (the directory itself is deleted through
+/// the caller's handle).
+fn empty_tree(dir: &std::path::Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            std::fs::remove_dir_all(e.path())?;
+        } else {
+            std::fs::remove_file(e.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// The name a file system reports for `virtual_path` in
