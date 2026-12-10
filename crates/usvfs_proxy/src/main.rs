@@ -88,93 +88,109 @@ fn owned(h: *mut std::ffi::c_void, what: &str) -> Result<OwnedHandle, String> {
     Ok(unsafe { OwnedHandle::from_raw_handle(h) })
 }
 
+/// What every injection needs: our DLL next to the proxy and the
+/// parameters the hooked process starts with.
+struct Payload {
+    dll: Vec<u16>,
+    params: Vec<u8>,
+}
+
+impl Payload {
+    /// Inject into `process` through `thread`, which must be suspended.
+    fn inject_suspended(&self, process: &OwnedHandle, thread: &OwnedHandle) -> Result<(), String> {
+        inject::inject_suspended(
+            process.as_handle(),
+            thread.as_handle(),
+            &self.dll,
+            INIT_FUNCTION,
+            &self.params,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
 fn run() -> Result<(), String> {
     let a = parse()?;
     let control = Control::open(&a.instance)
         .map_err(|e| format!("failed to connect to vfs {}: {e}", a.instance))?;
-    let params = control.read_params();
+    let payload = Payload {
+        dll: dll_path(),
+        params: control.read_params().as_bytes().to_vec(),
+    };
     let config = config_of(&a.instance, &control);
-    let dll = dll_path();
     info!(
         "proxy: instance {} exe {:?} pid {}",
         a.instance, a.executable, a.pid
     );
-
-    if let Some(exe) = a.executable {
-        let mut cmd = format!("\"{exe}\"");
-        for r in &a.rest {
-            cmd.push(' ');
-            cmd.push_str(r);
-        }
-        let exe_w = vfs_win::wide(&exe);
-        let mut cmd_w = vfs_win::wide(&cmd);
-        let cwd = std::path::Path::new(&exe)
-            .parent()
-            .map(|p| vfs_win::wide(&p.to_string_lossy()));
-        // SAFETY: valid NUL-terminated buffers and zeroed POD structs.
-        let pi = unsafe {
-            let mut si: STARTUPINFOW = std::mem::zeroed();
-            si.cb = size_of::<STARTUPINFOW>() as u32;
-            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-            if CreateProcessW(
-                exe_w.as_ptr(),
-                cmd_w.as_mut_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-                CREATE_SUSPENDED,
-                std::ptr::null(),
-                cwd.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-                &si,
-                &mut pi,
-            ) == 0
-            {
-                return Err(format!(
-                    "failed to start {exe}: {}",
-                    vfs_win::Win32Error::last()
-                ));
-            }
-            pi
-        };
-        let process = owned(pi.hProcess, "process")?;
-        let thread = owned(pi.hThread, "thread")?;
-        if !config.is_blacklisted(&exe.encode_utf16().collect::<Vec<_>>(), &[]) {
-            inject::inject_suspended(
-                process.as_handle(),
-                thread.as_handle(),
-                &dll,
-                INIT_FUNCTION,
-                params.as_bytes(),
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        // SAFETY: owned thread handle.
-        unsafe { ResumeThread(pi.hThread) };
-        return Ok(());
+    match &a.executable {
+        Some(exe) => start_executable(exe, &a.rest, &config, &payload),
+        None if a.pid != 0 => attach(a.pid, a.tid, &config, &payload),
+        None => Err("not all required settings set".into()),
     }
+}
 
-    if a.pid == 0 {
-        return Err("not all required settings set".into());
+/// `--executable`: start it suspended (no instruction of it has run yet),
+/// inject, then let it run.
+fn start_executable(
+    exe: &str,
+    rest: &[String],
+    config: &SharedConfig,
+    payload: &Payload,
+) -> Result<(), String> {
+    let mut cmd = format!("\"{exe}\"");
+    for r in rest {
+        cmd.push(' ');
+        cmd.push_str(r);
     }
-    // SAFETY: plain FFI; results wrapped in OwnedHandle.
+    let exe_w = vfs_win::wide(exe);
+    let mut cmd_w = vfs_win::wide(&cmd);
+    let cwd = std::path::Path::new(exe)
+        .parent()
+        .map(|p| vfs_win::wide(&p.to_string_lossy()));
+    // SAFETY: zeroed POD structs.
+    let (mut si, mut pi): (STARTUPINFOW, PROCESS_INFORMATION) =
+        unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+    si.cb = size_of::<STARTUPINFOW>() as u32;
+    // SAFETY: valid NUL-terminated buffers and out-structs.
+    let ok = unsafe {
+        CreateProcessW(
+            exe_w.as_ptr(),
+            cmd_w.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_SUSPENDED,
+            std::ptr::null(),
+            cwd.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "failed to start {exe}: {}",
+            vfs_win::Win32Error::last()
+        ));
+    }
+    let process = owned(pi.hProcess, "process")?;
+    let thread = owned(pi.hThread, "thread")?;
+    if !config.is_blacklisted(&exe.encode_utf16().collect::<Vec<_>>(), &[]) {
+        payload.inject_suspended(&process, &thread)?;
+    }
+    // SAFETY: owned thread handle.
+    unsafe { ResumeThread(thread.as_raw_handle()) };
+    Ok(())
+}
+
+/// `--pid [--tid]`: inject into an existing process, through the given
+/// (suspended) thread, or else by suspending all of its threads.
+fn attach(pid: u32, tid: u32, config: &SharedConfig, payload: &Payload) -> Result<(), String> {
+    // SAFETY: plain FFI; the result is owned right away.
     let process = owned(
-        unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, a.pid) },
+        unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, pid) },
         "OpenProcess",
     )?;
-    let exe_path = {
-        let mut buf = vec![0u16; 1024];
-        // SAFETY: valid handle and buffer.
-        let n = unsafe {
-            windows_sys::Win32::System::ProcessStatus::GetModuleFileNameExW(
-                process.as_raw_handle(),
-                std::ptr::null_mut(),
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-            )
-        };
-        buf.truncate(n as usize);
-        buf
-    };
+    let exe_path = process_image(&process);
     if config.is_blacklisted(&exe_path, &[]) {
         info!(
             "not injecting {} as application is blacklisted",
@@ -182,29 +198,38 @@ fn run() -> Result<(), String> {
         );
         return Ok(());
     }
-    if a.tid != 0 {
-        // SAFETY: plain FFI.
+    if tid != 0 {
+        // SAFETY: plain FFI; the result is owned right away.
         let thread = owned(
-            unsafe { OpenThread(THREAD_ALL_ACCESS, 0, a.tid) },
+            unsafe { OpenThread(THREAD_ALL_ACCESS, 0, tid) },
             "OpenThread",
         )?;
-        inject::inject_suspended(
-            process.as_handle(),
-            thread.as_handle(),
-            &dll,
-            INIT_FUNCTION,
-            params.as_bytes(),
-        )
-    } else {
-        inject::inject_running(
-            process.as_handle(),
-            a.pid,
-            &dll,
-            INIT_FUNCTION,
-            params.as_bytes(),
-        )
+        return payload.inject_suspended(&process, &thread);
     }
+    inject::inject_running(
+        process.as_handle(),
+        pid,
+        &payload.dll,
+        INIT_FUNCTION,
+        &payload.params,
+    )
     .map_err(|e| e.to_string())
+}
+
+/// The executable path of `process` (empty on failure).
+fn process_image(process: &OwnedHandle) -> Vec<u16> {
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: valid handle and buffer.
+    let n = unsafe {
+        windows_sys::Win32::System::ProcessStatus::GetModuleFileNameExW(
+            process.as_raw_handle(),
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    };
+    buf.truncate(n as usize);
+    buf
 }
 
 fn main() -> ExitCode {
