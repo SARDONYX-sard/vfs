@@ -15,6 +15,7 @@ calling `usvfsVirtualLinkDirectoryStatic` and a game reading a mod file.
                                                                ▲
           Local\vfs_<instance>      (control block: generation, params, pids)
           Local\vfs_<instance>_gN   (immutable snapshot of generation N)
+          Local\vfs_<instance>_dE   (delta log of epoch E: runtime changes)
           Local\vfs_log             (log ring, `log` feature only)
 ```
 
@@ -23,6 +24,10 @@ hooked process sees is an **immutable snapshot**: a single flat blob in shared
 memory that is built once and never changed. A file operation in a hooked
 process does one hash lookup in that blob and either passes the call through
 untouched or rewrites the path and calls the original NT function.
+
+What hooked processes change at runtime (create, delete, rename) is appended
+to a shared **delta log** that every hooked process replays on top of the
+snapshot (section 5.1).
 
 There are no locks and no allocations on the hot path, and the cost of a
 lookup does not grow with the number of mods.
@@ -121,6 +126,7 @@ paths below a virtual directory that do not exist themselves.
 `Local\vfs_<instance>` (control block):
 
 - `generation: AtomicU64`: the current snapshot generation.
+- `delta_epoch: AtomicU64`: the current delta log (5.1).
 - the usvfs parameters (log level, debug mode, crash dump settings, process
   delay) behind a seqlock,
 - the shared configuration (executable blacklist, forced libraries),
@@ -136,6 +142,37 @@ When it changed, it maps the new section and swaps it into an `ArcSwap`. The
 previous mapping stays alive while any thread still uses it, so a snapshot can
 never be torn or freed under a reader. A generation section disappears once
 the controller and every process that mapped it have dropped it.
+
+### 5.1 Delta log (runtime changes)
+
+Only the controller builds snapshots, but hooked processes change the overlay
+too: a game writes a new file into `Data`, a tool deletes or renames a mod
+file. These changes go into `Local\vfs_<instance>_dE` (`crate::delta`), an
+append-only log of records:
+
+```text
+ADD    virtual path -> physical path   (file or directory)
+REMOVE virtual path                    (the virtual mapping is gone)
+```
+
+- **Append** is lock free: a writer reserves space with one `fetch_add` on the
+  header, writes the record and publishes it by storing `READY` into the
+  record's state word (release).
+- **Replay**: every hooked call first compares the log's reserved size with
+  what the process has replayed (two atomic loads). If it grew, the new
+  records are applied in order to a process-local map
+  (`runtime::changes`); readers stop at a record that is not published yet.
+- **Lookup**: the change map is consulted before the snapshot. An exact entry
+  wins; otherwise the nearest changed ancestor directory applies (an added
+  directory redirects everything below it, a removed one hides its virtual
+  subtree). `REMOVE` means "use the real path": a deleted mod file uncovers
+  the game's own file of the same name, as in usvfs.
+- **Epochs**: `usvfsClearVirtualMappings` starts a new epoch with an empty
+  log, because MO2 relinks everything afterwards, including the overwrite
+  folder that now contains the files created in the last session. Processes
+  notice the new epoch and drop their replayed state.
+- A full log (4 MiB per epoch) or a missing one degrades to process-local
+  changes; nothing is lost for the process that made the change.
 
 ## 6. Getting into a process
 
@@ -175,7 +212,10 @@ Installed with `vfs_hook::InlineHook` into `ntdll.dll` and `kernelbase.dll`:
 | `NtCreateFile`, `NtOpenFile`                                                     | redirect the path to its source; redirect creates to the create target; register opened virtual directories |
 | `NtQueryAttributesFile`, `NtQueryFullAttributesFile`, `NtQueryInformationByName` | redirect the path                                                                                           |
 | `NtQueryDirectoryFile`, `NtQueryDirectoryFileEx`                                 | answer from the merged listing for registered directory handles                                             |
-| `NtClose`                                                                        | forget a registered directory handle                                                                        |
+| `NtSetInformationFile`                                                           | translate rename / hard link destinations and move the virtual mappings (7.5)                               |
+| `NtQueryInformationFile`, `NtQueryObject`                                        | report the virtual name of a redirected handle (7.6)                                                        |
+| `NtClose`                                                                        | forget tracked handles; notice deleted virtual files (7.5)                                                  |
+| `NtDuplicateObject`                                                              | track duplicates of tracked handles (7.5)                                                                   |
 | `CreateProcessInternalW`                                                         | inject into the child (section 6)                                                                           |
 | `GetModuleFileNameW`                                                             | map a module loaded from a mod back to its virtual path (inverse table)                                     |
 
@@ -193,7 +233,10 @@ original function.
 ### 7.1 Opening a file
 
 1. Normalize, fold and hash the requested path.
-2. `lookup` in the snapshot:
+2. Runtime changes (5.1): an added path is redirected to its physical
+   location; a removed path skips the snapshot (step 3) and is only
+   redirected if it is created again.
+3. `lookup` in the snapshot:
    - **hit with a source**: build the NT path of the source and call the
      original function with a temporary `OBJECT_ATTRIBUTES` pointing at it.
    - **hit on a directory**: open the real directory first; if it does not
@@ -202,10 +245,14 @@ original function.
      handle is registered for merged enumeration (7.3). A `FILE_CREATE` on an
      existing virtual directory fails with a collision instead of creating a
      physical twin.
-   - **miss**: check the process-local dynamic overlay (7.2), otherwise pass
-     the call through unchanged.
-3. If the call creates a file (`FILE_CREATE`, `FILE_OPEN_IF`, `FILE_OVERWRITE_IF`,
+   - **miss**: pass the call through unchanged.
+4. If the call creates a file (`FILE_CREATE`, `FILE_OPEN_IF`, `FILE_OVERWRITE_IF`,
    `FILE_SUPERSEDE`) and the path does not exist physically, see 7.2.
+
+Every handle opened through a redirect is remembered in a sharded handle table
+(`runtime::handles`) with its virtual path, its physical path and whether it
+was opened with `DELETE` access or `FILE_DELETE_ON_CLOSE`. Sections 7.5 and
+7.6 need it.
 
 ### 7.2 Creating files (create target)
 
@@ -218,9 +265,11 @@ original function.
   source directory;
 - if the path exists physically it is never redirected.
 
-The new file is recorded in a **process-local dynamic overlay** so that the
-same process sees it immediately (open, query, enumerate) without waiting for
-the controller to publish a new snapshot.
+The new file or directory is recorded as `ADD` in the delta log (5.1), so this
+and every other hooked process sees it immediately (open, query, enumerate)
+without waiting for the controller to publish a new snapshot. Files created
+below an added directory need no record of their own: the directory entry
+redirects its whole subtree.
 
 ### 7.3 Enumerating directories (`runtime::dir`)
 
@@ -228,22 +277,96 @@ When a virtual directory is opened, its handle is registered. On the first
 `NtQueryDirectoryFile(Ex)` for that handle, one merged listing is built:
 
 1. the snapshot children (already sorted, with cached metadata),
-2. files from the dynamic overlay,
+2. runtime changes for the directory's children: added entries are inserted,
+   removed ones are dropped (a physical entry they shadowed reappears),
 3. the physical directory's own entries, read once in bulk through the
    original function (skipped when the directory is virtual only).
 
 Virtual entries shadow physical entries with the same folded name. The listing
 is then served from memory for every following query on that handle, honouring
 the information class, `RestartScan`, `ReturnSingleEntry` and the wildcard
-pattern. Queries that use an APC are passed to the original function.
+pattern.
+
+Asynchronous callers are supported: the result is written synchronously, the
+event is signalled and an APC routine, if given, is queued to the calling
+thread with `NtQueueApcThread`, as the I/O manager would. Only a query on an
+asynchronous handle that may complete through an I/O completion port (APC
+context without APC routine) goes to the original function, because vfs cannot
+post the completion packet.
 
 ### 7.4 Process creation and modules
 
 `CreateProcessInternalW` creates the child suspended, then injects unless the
 executable or command line matches the blacklist, and finally resumes it
-(unless the caller asked for `CREATE_SUSPENDED`). `GetModuleFileNameW` uses the inverse table so a
-DLL loaded from a mod reports its virtual location, which is what games and
-script extenders expect.
+(unless the caller asked for `CREATE_SUSPENDED`). `GetModuleFileNameW` uses
+the inverse table so a DLL loaded from a mod reports its virtual location,
+which is what games and script extenders expect.
+
+### 7.5 Deleting and renaming
+
+**Delete.** `DeleteFileW`, `RemoveDirectoryW` and friends open the file with
+`DELETE` access through the redirect, set the delete disposition (or use
+`FILE_DELETE_ON_CLOSE`) and close the handle. The physical file in the mod is
+deleted, as with usvfs. When a tracked handle with delete intent is closed,
+`NtClose` checks whether the physical file still exists; if not, it records
+`REMOVE` for the virtual path. A directory is only removed from the overlay
+when no other mod still provides content for it.
+
+Handles duplicated inside the process (`DuplicateHandle`) inherit the
+tracking of their source, so a delete through a duplicate is noticed when the
+last tracked handle is closed. A directory reopened relative to a redirected
+handle (`remove_dir_all` opens each directory again, by an empty name
+relative to itself, to delete it) is tracked with its physical location, so
+`std::fs::remove_dir_all` removes a directory merged from several mods
+completely. Restarting a directory scan rebuilds the merged listing, so a
+re-enumeration after deletes sees the current state.
+
+**Rename / hard link.** `NtSetInformationFile` with
+`FileRenameInformation(Ex)` or `FileLinkInformation(Ex)`:
+
+1. The destination name is resolved to a virtual path (absolute, relative to
+   a `RootDirectory` handle, or a plain name in the source's directory).
+2. It is translated like a create: an existing virtual file is replaced in its
+   mod, a new name goes to the create target (7.2).
+3. The call is made with a rewritten information buffer (absolute NT
+   destination, no root handle).
+4. On success: `REMOVE` for the old virtual path (rename only), `ADD` for the
+   new one, and the handle table is updated so later queries and the final
+   close see the new name.
+
+When the virtual source and destination are on one drive but the physical
+ones are not (a mod file renamed into the overwrite folder on another disk),
+the file system answers `STATUS_NOT_SAME_DEVICE` although the caller expects
+a plain rename to work. vfs then moves by copy + delete: files and whole
+directory trees are copied (shared read, modification times kept), the
+source is emptied and deleted through the caller's own handle (it has
+`DELETE` access), and the mappings move as for a normal rename. usvfs does
+the same with `SHFileOperation`.
+
+### 7.6 Names of redirected handles
+
+A handle opened through a redirect points at the mod file, so the file system
+would report the mod's path. For tracked handles the detours rewrite:
+
+- `NtQueryInformationFile` with `FileNameInformation`,
+  `FileNormalizedNameInformation` and `FileAllInformation`: the virtual path
+  without its drive (`\Game\Data\x.esp`), honouring `STATUS_BUFFER_OVERFLOW`
+  with partial names like NTFS.
+- `NtQueryObject(ObjectNameInformation)`: the NT device path of the virtual
+  path (`\Device\HarddiskVolume3\Game\Data\x.esp`, the device of the
+  drive letter is cached).
+
+Together these make `GetFinalPathNameByHandleW` (and so
+`std::fs::canonicalize`, `realpath` and similar) return the virtual path.
+
+### 7.7 Current directory
+
+`SetCurrentDirectoryW` opens the directory with `NtOpenFile`, so a directory
+that exists only in a mod is opened through its source (7.1) and registered
+under its virtual path. The PEB keeps the virtual DOS path, so
+`GetCurrentDirectoryW` reports it, and relative opens (which `ntdll` turns into
+opens relative to the current directory handle) resolve against the virtual
+path.
 
 ## 8. Logging
 
@@ -257,13 +380,24 @@ that every hooked process writes to and `usvfsGetLogMessages` reads from.
 Built with `--no-default-features`, every log statement compiles to nothing
 and the ring is not created; `usvfsGetLogMessages` always returns `false`.
 
-## 9. Not implemented yet
+## 9. Crash dumps
 
-- Deletes and renames of virtual files are passed through to the source;
-  there is no whiteout (hiding a file that is deleted from a mod).
-- Path translation in `NtQueryInformationFile` / `NtQueryObject` results (the
-  real source path is returned).
-- `SetCurrentDirectory` into a directory that exists only virtually.
-- Crash dumps (`usvfsCreateMiniDump` returns 0).
-- The legacy (non-`usvfs` prefixed) exports.
-- The ProjFS backend described in the design document.
+`usvfsCreateMiniDump(exception, type, dir)` writes
+`<dir>\<exe>-<pid>.dmp` (`_NN` suffix if taken) with `MiniDumpWriteDump`;
+`Data` and `Full` add data segments or full memory, and the return codes match
+usvfs. `dbghelp.dll` is loaded only while writing a dump.
+
+When the parameters ask for crash dumps, the controller and every hooked
+process install a vectored exception handler. It writes a dump only for
+faults whose address lies inside the vfs DLL (not for C++ or Rust unwinding,
+and not for the host program's own first-chance exceptions), then lets the
+exception continue.
+
+## 10. Not implemented
+
+- The ProjFS backend described in the design notes. The hook backend covers
+  the whole usvfs API.
+- The C++ exports of the stock DLL (`usvfs::SharedParameters`,
+  `CreateHookContext`): they are internal to usvfs and its own proxy, and MO2
+  does not import them.
+- Handles duplicated into another process are not tracked there.

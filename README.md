@@ -72,10 +72,10 @@ This includes an end-to-end test that hooks a real process.
 
 ## Limitations
 
-Not implemented yet: hiding files deleted from a mod (whiteout), path
-translation in `NtQueryInformationFile`/`NtQueryObject`, changing the current
-directory into a virtual-only directory, crash dumps, and the legacy
-unprefixed exports. See [docs/architecture.md](docs/architecture.md#9-not-implemented-yet).
+No ProjFS backend (the hook backend implements the whole usvfs API), and the
+C++-only exports of the stock DLL are not provided (MO2 does not use them).
+See [docs/architecture.md](docs/architecture.md#10-not-implemented) for the
+remaining edge cases.
 
 ## License
 
