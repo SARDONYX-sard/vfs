@@ -1,5 +1,23 @@
 //! Minimal inline hooking for x86 / x86_64 Windows.
 //!
+//! # How an inline hook works
+//!
+//! To make every call of a function `target` run our `detour` instead, we
+//! overwrite the first bytes of `target`'s machine code with a jump:
+//!
+//! ```text
+//! before:  target: 4C 8B D1        mov r10, rcx        (first instructions)
+//!                  B8 55 00 00 00  mov eax, 0x55
+//!                  ...
+//! after:   target: E9 xx xx xx xx  jmp relay           (5 bytes overwritten)
+//!                  ...                                 (rest untouched)
+//! ```
+//!
+//! The overwritten instructions are not lost: they are copied into a
+//! *trampoline*, followed by a jump back to the first untouched byte of
+//! `target`. Calling the trampoline therefore behaves exactly like calling the
+//! original function, which is how a detour calls "the real thing".
+//!
 //! Patch layout (x86_64):
 //!
 //! ```text
@@ -9,29 +27,27 @@
 //!              FF 25 00000000 <target+n>   (back into the original function)
 //! ```
 //!
-//! Only 5 bytes of the original function are overwritten, which keeps the
-//! hook safe for tiny functions such as the `ntdll` syscall stubs. On x86 the
-//! relay is not needed and the `E9` jumps straight to the detour.
+//! Only 5 bytes of the original function are overwritten (whole instructions,
+//! so possibly a few more), which keeps the hook safe for tiny functions such
+//! as the `ntdll` system call stubs. A `jmp rel32` only reaches ±2 GiB, so on
+//! x86_64 it goes to a nearby *relay* that jumps anywhere; on x86 every
+//! address is reachable and the `E9` jumps straight to the detour.
 //!
-//! The relay and trampoline live in executable memory allocated near the
-//! target so that `rel32` reaches it and RIP-relative operands of relocated
-//! instructions stay encodable.
+//! Copied instructions must be *relocated*: an instruction addressing memory
+//! relative to its own address (`[rip+0x1234]`) would point elsewhere once
+//! moved. The `iced-x86` encoder rewrites those offsets for the new location
+//! ([`trampoline`]); the relay and trampoline live in executable memory
+//! allocated near the target ([`near_alloc`]) so the offsets stay encodable.
 
 #![cfg(windows)]
 
+mod near_alloc;
+mod trampoline;
+
 use std::ffi::c_void;
 
-use iced_x86::{
-    BlockEncoder, BlockEncoderOptions, Decoder, DecoderOptions, FlowControl, Instruction,
-    InstructionBlock,
-};
-use parking_lot::Mutex;
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE,
-    VirtualAlloc, VirtualProtect, VirtualQuery,
-};
-use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 #[derive(Debug, thiserror::Error)]
@@ -50,142 +66,23 @@ pub enum HookError {
     Protect,
 }
 
+/// Length of `jmp rel32` (`E9` + 4-byte offset).
 const JMP_REL32_LEN: usize = 5;
-const SLOT_SIZE: usize = 128;
-const RELAY_LEN: usize = 16; // 14 used, keep the trampoline 16-byte aligned
+/// Length reserved for the relay at the start of a slot (14 used, keeps the
+/// trampoline 16-byte aligned).
+const RELAY_LEN: usize = 16;
 const BITNESS: u32 = if cfg!(target_pointer_width = "64") {
     64
 } else {
     32
 };
 
-// ---------------------------------------------------------------------------
-// Near executable memory pool
-// ---------------------------------------------------------------------------
-
-struct Chunk {
-    base: usize,
-    size: usize,
-    used: usize,
-}
-
-static POOL: Mutex<Vec<Chunk>> = Mutex::new(Vec::new());
-
-fn reachable(from: usize, to: usize) -> bool {
-    if BITNESS == 32 {
-        return true;
-    }
-    let d = to as i128 - from as i128;
-    d.abs() < (i32::MAX as i128 - SLOT_SIZE as i128 * 2)
-}
-
-fn alloc_slot(near: usize) -> Result<*mut u8, HookError> {
-    let mut pool = POOL.lock();
-    for c in pool.iter_mut() {
-        if c.used + SLOT_SIZE <= c.size
-            && reachable(near, c.base)
-            && reachable(near, c.base + c.size)
-        {
-            let p = c.base + c.used;
-            c.used += SLOT_SIZE;
-            return Ok(p as *mut u8);
-        }
-    }
-    let (base, size) = alloc_chunk_near(near)?;
-    pool.push(Chunk {
-        base,
-        size,
-        used: SLOT_SIZE,
-    });
-    Ok(base as *mut u8)
-}
-
-fn alloc_chunk_near(near: usize) -> Result<(usize, usize), HookError> {
-    // SAFETY: plain FFI calls with valid out-pointers.
-    unsafe {
-        let mut si: SYSTEM_INFO = std::mem::zeroed();
-        GetSystemInfo(&mut si);
-        let gran = si.dwAllocationGranularity as usize;
-        let size = gran; // 64 KiB: room for 512 hooks
-        if BITNESS == 32 {
-            let p = VirtualAlloc(
-                std::ptr::null(),
-                size,
-                MEM_RESERVE | MEM_COMMIT,
-                PAGE_EXECUTE_READWRITE,
-            );
-            return if p.is_null() {
-                Err(HookError::NoNearMemory)
-            } else {
-                Ok((p as usize, size))
-            };
-        }
-        let min_app = si.lpMinimumApplicationAddress as usize;
-        let max_app = si.lpMaximumApplicationAddress as usize;
-        let span: usize = 0x7FF0_0000;
-        let lo = near.saturating_sub(span).max(min_app);
-        let hi = near.saturating_add(span).min(max_app);
-        // Search downwards first (system DLLs sit high, free space below is common),
-        // then upwards.
-        let start = near & !(gran - 1);
-        for dir in [-1isize, 1] {
-            let mut addr = start;
-            loop {
-                addr = if dir < 0 {
-                    match addr.checked_sub(gran) {
-                        Some(a) if a >= lo => a,
-                        _ => break,
-                    }
-                } else {
-                    match addr.checked_add(gran) {
-                        Some(a) if a + size <= hi => a,
-                        _ => break,
-                    }
-                };
-                let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-                if VirtualQuery(
-                    addr as *const c_void,
-                    &mut mbi,
-                    size_of::<MEMORY_BASIC_INFORMATION>(),
-                ) == 0
-                {
-                    continue;
-                }
-                if mbi.State != MEM_FREE {
-                    // skip to the end (or start) of this region
-                    let rb = mbi.BaseAddress as usize;
-                    let re = rb + mbi.RegionSize;
-                    addr = if dir < 0 {
-                        rb & !(gran - 1)
-                    } else {
-                        ((re + gran - 1) & !(gran - 1)) - gran
-                    };
-                    continue;
-                }
-                let p = VirtualAlloc(
-                    addr as *const c_void,
-                    size,
-                    MEM_RESERVE | MEM_COMMIT,
-                    PAGE_EXECUTE_READWRITE,
-                );
-                if !p.is_null() {
-                    return Ok((p as usize, size));
-                }
-            }
-        }
-        Err(HookError::NoNearMemory)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Hook
-// ---------------------------------------------------------------------------
-
 /// An installed (or installable) inline hook.
 pub struct InlineHook {
     target: *mut u8,
     detour: *const c_void,
     trampoline: *const c_void,
+    /// The bytes the patch overwrites, to restore them on [`Self::disable`].
     original: [u8; 32],
     patch_len: usize,
     enabled: bool,
@@ -223,67 +120,11 @@ impl InlineHook {
         // prologue; 32 bytes covers the longest possible sequence of
         // instructions needed to reach 5 bytes (4 + 15 + slack).
         let code = unsafe { std::slice::from_raw_parts(target, 32) };
-        let mut decoder = Decoder::with_ip(BITNESS, code, target as u64, DecoderOptions::NONE);
-        let mut instrs: Vec<Instruction> = Vec::new();
-        let mut len = 0usize;
-        while len < JMP_REL32_LEN {
-            if !decoder.can_decode() {
-                return Err(HookError::Decode);
-            }
-            let ins = decoder.decode();
-            if ins.is_invalid() {
-                return Err(HookError::Decode);
-            }
-            len += ins.len();
-            instrs.push(ins);
-        }
-        let start = target as u64;
-        let end = start + len as u64;
-        for ins in &instrs {
-            if matches!(
-                ins.flow_control(),
-                FlowControl::UnconditionalBranch
-                    | FlowControl::ConditionalBranch
-                    | FlowControl::Call
-            ) && ins.near_branch_target() > start
-                && ins.near_branch_target() < end
-            {
-                return Err(HookError::UnsupportedPrologue);
-            }
-        }
-
-        let slot = alloc_slot(target as usize)?;
-        let tramp = if BITNESS == 64 {
-            // SAFETY: slot is a fresh SLOT_SIZE RWX block.
-            unsafe { write_abs_jmp(slot, detour as u64) };
-            // SAFETY: still inside the slot.
-            unsafe { slot.add(RELAY_LEN) }
-        } else {
-            slot
-        };
-        let encoded = BlockEncoder::encode(
-            BITNESS,
-            InstructionBlock::new(&instrs, tramp as u64),
-            BlockEncoderOptions::NONE,
-        )
-        .map_err(|e| HookError::Relocate(e.to_string()))?;
-        let body = encoded.code_buffer;
-        let tail = if BITNESS == 64 { 14 } else { 5 };
-        if (tramp as usize - slot as usize) + body.len() + tail > SLOT_SIZE {
-            return Err(HookError::Relocate("trampoline too large".into()));
-        }
-        // SAFETY: bounds checked just above.
-        unsafe {
-            std::ptr::copy_nonoverlapping(body.as_ptr(), tramp, body.len());
-            let back = tramp.add(body.len());
-            if BITNESS == 64 {
-                write_abs_jmp(back, end);
-            } else {
-                write_rel_jmp(back, end as usize);
-            }
-            FlushInstructionCache(GetCurrentProcess(), slot as *const c_void, SLOT_SIZE);
-        }
-
+        let (instrs, len) = trampoline::decode_prologue(code, target as u64)?;
+        let slot = near_alloc::alloc_slot(target as usize)?;
+        let resume = target as u64 + len as u64;
+        // SAFETY: `slot` is a fresh, exclusively owned SLOT_SIZE RWX block.
+        let tramp = unsafe { trampoline::build(slot, &instrs, resume, detour)? };
         let mut original = [0u8; 32];
         original[..len].copy_from_slice(&code[..len]);
         Ok(InlineHook {
@@ -309,7 +150,7 @@ impl InlineHook {
         self.enabled
     }
 
-    /// Patch the target.
+    /// Patch the target: from now on every call runs the detour.
     ///
     /// # Safety
     /// Other threads must not be executing the first bytes of the target
@@ -319,11 +160,13 @@ impl InlineHook {
             return Ok(());
         }
         let jump_to = if BITNESS == 64 {
-            // relay sits at the start of the slot
+            // The relay sits at the start of the slot, before the trampoline.
             self.trampoline as usize - RELAY_LEN
         } else {
             self.detour as usize
         };
+        // `jmp rel32`, then NOPs over the rest of the partially overwritten
+        // instructions (never executed, but keeps disassembly sane).
         let mut patch = [0x90u8; 32];
         patch[0] = 0xE9;
         let rel = (jump_to as i64 - (self.target as i64 + JMP_REL32_LEN as i64)) as i32;
@@ -349,6 +192,12 @@ impl InlineHook {
         Ok(())
     }
 
+    /// Overwrite the start of the target. Code pages are read-execute only,
+    /// so they are made writable for the copy and restored afterwards; the
+    /// CPU's instruction cache is flushed so the new bytes are seen.
+    ///
+    /// # Safety
+    /// Same as [`Self::enable`].
     unsafe fn write(&self, bytes: &[u8]) -> Result<(), HookError> {
         let mut old = 0u32;
         // SAFETY: target points to patch_len bytes of mapped code.
@@ -375,89 +224,5 @@ impl InlineHook {
     }
 }
 
-/// `jmp qword ptr [rip+0]; dq addr`
-unsafe fn write_abs_jmp(at: *mut u8, addr: u64) {
-    let mut b = [0u8; 14];
-    b[0] = 0xFF;
-    b[1] = 0x25;
-    b[6..14].copy_from_slice(&addr.to_le_bytes());
-    // SAFETY: caller provides 14 writable bytes.
-    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at, 14) };
-}
-
-/// `jmp rel32`
-unsafe fn write_rel_jmp(at: *mut u8, addr: usize) {
-    let rel = (addr as i64 - (at as i64 + 5)) as i32;
-    let mut b = [0xE9u8, 0, 0, 0, 0];
-    b[1..5].copy_from_slice(&rel.to_le_bytes());
-    // SAFETY: caller provides 5 writable bytes.
-    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at, 5) };
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicPtr, Ordering};
-
-    #[inline(never)]
-    #[unsafe(no_mangle)]
-    extern "system" fn vfs_hook_test_target(a: u32, b: u32) -> u32 {
-        // enough code to have a real prologue
-        let mut x = a;
-        for i in 0..b {
-            x = x.wrapping_mul(31).wrapping_add(i);
-        }
-        std::hint::black_box(x)
-    }
-
-    static ORIG: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-
-    extern "system" fn detour(a: u32, b: u32) -> u32 {
-        let orig: extern "system" fn(u32, u32) -> u32 =
-            // SAFETY: ORIG holds the trampoline with the same signature.
-            unsafe { std::mem::transmute(ORIG.load(Ordering::SeqCst)) };
-        orig(a, b) + 1_000_000
-    }
-
-    #[test]
-    fn hook_local_function() {
-        let f: extern "system" fn(u32, u32) -> u32 = std::hint::black_box(vfs_hook_test_target);
-        let expected = f(3, 5);
-        // SAFETY: test function, single threaded at this point.
-        unsafe {
-            let mut h = InlineHook::new(f as *const c_void, detour as *const c_void).unwrap();
-            ORIG.store(h.trampoline() as *mut _, Ordering::SeqCst);
-            h.enable().unwrap();
-            assert_eq!(f(3, 5), expected + 1_000_000);
-            h.disable().unwrap();
-            assert_eq!(f(3, 5), expected);
-        }
-    }
-
-    static ORIG_GTC: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-    extern "system" fn gtc_detour() -> u32 {
-        let _orig: extern "system" fn() -> u32 =
-            // SAFETY: trampoline has the original signature.
-            unsafe { std::mem::transmute(ORIG_GTC.load(Ordering::SeqCst)) };
-        42
-    }
-
-    #[test]
-    fn hook_system_function() {
-        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-        // SAFETY: resolving a real export of kernelbase.
-        unsafe {
-            let m = GetModuleHandleA(c"kernelbase.dll".as_ptr().cast());
-            let p = GetProcAddress(m, c"GetCurrentProcessorNumber".as_ptr().cast()).unwrap();
-            let f: extern "system" fn() -> u32 = std::mem::transmute(p);
-            let mut h = InlineHook::new(p as *const c_void, gtc_detour as *const c_void).unwrap();
-            ORIG_GTC.store(h.trampoline() as *mut _, Ordering::SeqCst);
-            let tramp: extern "system" fn() -> u32 = std::mem::transmute(h.trampoline());
-            h.enable().unwrap();
-            assert_eq!(f(), 42);
-            let _ = tramp();
-            h.disable().unwrap();
-            assert_ne!(f(), 42u32.wrapping_add(u32::MAX / 2));
-        }
-    }
-}
+mod tests;
