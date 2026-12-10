@@ -10,7 +10,7 @@
 
 pub mod api;
 pub mod controller;
-
+pub mod crash;
 pub mod log;
 pub mod params;
 pub mod runtime;

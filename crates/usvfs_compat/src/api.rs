@@ -72,6 +72,7 @@ pub unsafe extern "system" fn usvfsConnectVFS(p: *const UsvfsParameters) -> BOOL
             return FALSE;
         };
         log::set_level(p.level());
+        crate::crash::install_handler(p.crash_dumps_type, p.crash_dumps_dir());
         result_bool(controller::connect(p, false))
     })
 }
@@ -87,6 +88,7 @@ pub unsafe extern "system" fn usvfsCreateVFS(p: *const UsvfsParameters) -> BOOL 
             return FALSE;
         };
         log::set_level(p.level());
+        crate::crash::install_handler(p.crash_dumps_type, p.crash_dumps_dir());
         result_bool(controller::connect(p, true))
     })
 }
@@ -496,11 +498,26 @@ pub extern "system" fn usvfsPrintDebugInfo() {
     })
 }
 
-/// Crash dumps are not implemented yet; reports "nothing written" like
-/// usvfs does for `CrashDumpsType::None`.
+/// Write a dump of the current process into `path` (a directory).
+/// Returns 0 on success (or for `CrashDumpsType::None`), otherwise the
+/// usvfs error code.
+///
+/// # Safety
+/// `ptrs` must be null or valid exception pointers of the calling thread;
+/// `path` must be null or a NUL-terminated UTF-16 string.
 #[unsafe(no_mangle)]
-pub extern "system" fn usvfsCreateMiniDump(_ptrs: *mut c_void, _t: u8, _path: *const u16) -> c_int {
-    0
+pub unsafe extern "system" fn usvfsCreateMiniDump(
+    ptrs: *mut c_void,
+    t: u8,
+    path: *const u16,
+) -> c_int {
+    let r = std::panic::catch_unwind(|| {
+        // SAFETY: caller contract.
+        let dir = unsafe { vfs_win::wstr(path) };
+        // SAFETY: caller contract.
+        unsafe { crate::crash::write_dump(ptrs.cast(), t, dir) }
+    });
+    r.unwrap_or(crate::crash::code::PANIC)
 }
 
 #[unsafe(no_mangle)]

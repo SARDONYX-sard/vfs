@@ -265,6 +265,7 @@ pub unsafe extern "C" fn InitHooks(user_data: *const std::ffi::c_void, user_data
 
 fn init(params: UsvfsParameters) {
     crate::log::set_level(params.level());
+    crate::crash::install_handler(params.crash_dumps_type, params.crash_dumps_dir());
     if params.debug_mode {
         // SAFETY: trivial FFI.
         while unsafe { windows_sys::Win32::System::Diagnostics::Debug::IsDebuggerPresent() } == 0 {

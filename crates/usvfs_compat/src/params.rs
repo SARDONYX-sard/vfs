@@ -125,6 +125,11 @@ impl UsvfsParameters {
         copy_cstr(&mut self.current_inverse_shm_name[..61], inv.as_bytes());
     }
 
+    /// Crash dump directory (UTF-8 in the struct).
+    pub fn crash_dumps_dir(&self) -> &str {
+        cstr_field(&self.crash_dumps_path)
+    }
+
     pub fn level(&self) -> LogLevel {
         LogLevel::from_u8(self.log_level)
     }
