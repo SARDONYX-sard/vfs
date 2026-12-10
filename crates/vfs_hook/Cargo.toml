@@ -1,0 +1,18 @@
+[package]
+name = "vfs_hook"
+description = "Minimal inline function hooking (x86 / x86_64) built on iced-x86"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+iced-x86.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true
