@@ -26,6 +26,34 @@ pub const STATUS_OBJECT_NAME_NOT_FOUND: NTSTATUS = 0xC000_0034u32 as i32;
 pub const STATUS_OBJECT_PATH_NOT_FOUND: NTSTATUS = 0xC000_003Au32 as i32;
 pub const STATUS_INVALID_INFO_CLASS: NTSTATUS = 0xC000_0003u32 as i32;
 pub const STATUS_NOT_A_DIRECTORY: NTSTATUS = 0xC000_0103u32 as i32;
+pub const STATUS_INFO_LENGTH_MISMATCH: NTSTATUS = 0xC000_0004u32 as i32;
+
+/// `NT_ERROR`: severity "error" (as opposed to success, information or
+/// warning statuses, which still complete an I/O request).
+pub fn nt_error(s: NTSTATUS) -> bool {
+    (s as u32) >> 30 == 3
+}
+
+// FILE_INFORMATION_CLASS values used by NtQueryInformationFile /
+// NtSetInformationFile.
+pub const FILE_RENAME_INFORMATION_CLASS: u32 = 10;
+pub const FILE_LINK_INFORMATION_CLASS: u32 = 11;
+pub const FILE_MODE_INFORMATION_CLASS: u32 = 16;
+pub const FILE_NAME_INFORMATION_CLASS: u32 = 9;
+pub const FILE_ALL_INFORMATION_CLASS: u32 = 18;
+pub const FILE_NORMALIZED_NAME_INFORMATION_CLASS: u32 = 48;
+pub const FILE_RENAME_INFORMATION_EX_CLASS: u32 = 65;
+pub const FILE_LINK_INFORMATION_EX_CLASS: u32 = 72;
+
+/// Offset of `NameInformation` inside `FILE_ALL_INFORMATION` (same on x86
+/// and x64).
+pub const FILE_ALL_INFORMATION_NAME_OFFSET: usize = 96;
+
+/// `OBJECT_INFORMATION_CLASS::ObjectNameInformation`.
+pub const OBJECT_NAME_INFORMATION_CLASS: u32 = 1;
+
+/// `DELETE` access right.
+pub const DELETE: u32 = 0x0001_0000;
 
 pub fn nt_success(s: NTSTATUS) -> bool {
     s >= 0
@@ -58,7 +86,9 @@ pub const FILE_OVERWRITE_IF: u32 = 5;
 // Create options
 pub const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 pub const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+pub const FILE_SYNCHRONOUS_IO_ALERT: u32 = 0x0000_0010;
 pub const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+pub const FILE_DELETE_ON_CLOSE: u32 = 0x0000_1000;
 pub const FILE_OPEN_FOR_BACKUP_INTENT: u32 = 0x0000_4000;
 
 pub const OBJ_CASE_INSENSITIVE: u32 = 0x40;
@@ -137,6 +167,71 @@ pub type NtQueryDirectoryFileExFn = unsafe extern "system" fn(
 ) -> NTSTATUS;
 
 pub type NtCloseFn = unsafe extern "system" fn(handle: HANDLE) -> NTSTATUS;
+
+pub type NtQueryInformationFileFn = unsafe extern "system" fn(
+    file_handle: HANDLE,
+    io_status_block: *mut IO_STATUS_BLOCK,
+    file_information: *mut c_void,
+    length: u32,
+    file_information_class: u32,
+) -> NTSTATUS;
+
+pub type NtSetInformationFileFn = unsafe extern "system" fn(
+    file_handle: HANDLE,
+    io_status_block: *mut IO_STATUS_BLOCK,
+    file_information: *const c_void,
+    length: u32,
+    file_information_class: u32,
+) -> NTSTATUS;
+
+pub type NtQueryObjectFn = unsafe extern "system" fn(
+    handle: HANDLE,
+    object_information_class: u32,
+    object_information: *mut c_void,
+    object_information_length: u32,
+    return_length: *mut u32,
+) -> NTSTATUS;
+
+/// Layout of `FILE_RENAME_INFORMATION` / `FILE_LINK_INFORMATION` (and their
+/// `Ex` variants): `{ flags: u32 (BOOLEAN ReplaceIfExists in the old form),
+/// RootDirectory: HANDLE, FileNameLength: u32, FileName: [u16] }`.
+pub mod rename_info {
+    /// Offset of `RootDirectory`.
+    pub const ROOT: usize = size_of::<usize>();
+    /// Offset of `FileNameLength`.
+    pub const NAME_LENGTH: usize = ROOT + size_of::<usize>();
+    /// Offset of `FileName`.
+    pub const NAME: usize = NAME_LENGTH + 4;
+}
+
+pub type NtDuplicateObjectFn = unsafe extern "system" fn(
+    source_process: HANDLE,
+    source_handle: HANDLE,
+    target_process: HANDLE,
+    target_handle: *mut HANDLE,
+    desired_access: u32,
+    handle_attributes: u32,
+    options: u32,
+) -> NTSTATUS;
+
+pub const DUPLICATE_CLOSE_SOURCE: u32 = 0x1;
+pub const DUPLICATE_SAME_ACCESS: u32 = 0x2;
+pub const STATUS_NOT_SAME_DEVICE: NTSTATUS = 0xC000_00D4u32 as i32;
+pub const STATUS_OBJECT_NAME_COLLISION: NTSTATUS = 0xC000_0035u32 as i32;
+pub const STATUS_ACCESS_DENIED: NTSTATUS = 0xC000_0022u32 as i32;
+pub const FILE_DISPOSITION_INFORMATION_CLASS: u32 = 13;
+/// `FILE_RENAME_REPLACE_IF_EXISTS` (flags of the `Ex` rename classes).
+pub const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x1;
+
+/// `NtQueueApcThread`: queue `routine(arg1, arg2, arg3)` as a user-mode APC
+/// on `thread`.
+pub type NtQueueApcThreadFn = unsafe extern "system" fn(
+    thread: HANDLE,
+    routine: unsafe extern "system" fn(*mut c_void, *mut IO_STATUS_BLOCK, u32),
+    arg1: *mut c_void,
+    arg2: *mut IO_STATUS_BLOCK,
+    arg3: u32,
+) -> NTSTATUS;
 
 pub type NtWaitForSingleObjectFn =
     unsafe extern "system" fn(handle: HANDLE, alertable: u8, timeout: *const i64) -> NTSTATUS;
