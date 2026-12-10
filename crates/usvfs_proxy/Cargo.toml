@@ -1,0 +1,25 @@
+[package]
+name = "usvfs_proxy"
+description = "Replacement for usvfs_proxy_x64.exe / usvfs_proxy_x86.exe (cross-bitness injection helper)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "usvfs_proxy_x64"
+path = "src/main.rs"
+
+[features]
+default = ["log"]
+log = ["usvfs_compat/log"]
+
+[dependencies]
+usvfs_compat = { workspace = true, default-features = false }
+vfs_win.workspace = true
+vfs_path.workspace = true
+vfs_core.workspace = true
+windows-sys.workspace = true
+
+[lints]
+workspace = true
