@@ -9,6 +9,7 @@ members = [
     "crates/usvfs_proxy",
     "tools/vfs_probe",
     "tools/vfs_harness",
+    "xtask",
 ]
 
 [workspace.package]

@@ -48,14 +48,13 @@ when a 64-bit process starts a 32-bit one or vice versa.
 ## Build
 
 ```sh
-rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
-cargo build --release --target x86_64-pc-windows-msvc -p usvfs_compat -p usvfs_proxy
-cargo build --release --target i686-pc-windows-msvc   -p usvfs_compat -p usvfs_proxy
+cargo xtask dist
 ```
 
-Both targets produce `usvfs_x64.dll` and `usvfs_proxy_x64.exe`; rename the
-i686 outputs to `usvfs_x86.dll` and `usvfs_proxy_x86.exe`
-(`.github/scripts/stage.sh` does this).
+This builds both architectures in release mode (the targets come from
+`rust-toolchain.toml`) and collects `usvfs_x64.dll`, `usvfs_x86.dll`,
+`usvfs_proxy_x64.exe` and `usvfs_proxy_x86.exe` in `target/dist` (PDBs in
+`target/dist/pdb`). `--target <triple>` builds a single architecture.
 
 ### Features
 

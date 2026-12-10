@@ -32,23 +32,19 @@ jobs:
           targets: ${{ matrix.target }}
           cache-key: build-${{ matrix.target }}
 
-      - name: cargo build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p usvfs_compat -p usvfs_proxy
-
-      - name: stage
-        shell: bash
-        run: .github/scripts/stage.sh ${{ matrix.target }} dist
+      - name: cargo xtask dist
+        run: cargo xtask dist --target ${{ matrix.target }}
 
       - name: upload binaries
         uses: actions/upload-artifact@v7.0.2
         with:
           name: vfs-${{ matrix.arch }}
-          path: dist/bin/*
+          path: target/dist/*.*
           if-no-files-found: error
 
       - name: upload pdbs
         uses: actions/upload-artifact@v7.0.2
         with:
           name: vfs-${{ matrix.arch }}-pdb
-          path: dist/pdb/*
+          path: target/dist/pdb/*
           if-no-files-found: error

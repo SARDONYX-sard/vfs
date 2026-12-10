@@ -20,24 +20,19 @@ jobs:
       # Both bitnesses are needed side by side: a 64-bit MO2 uses
       # usvfs_proxy_x86.exe to inject usvfs_x86.dll into 32-bit children and
       # vice versa.
-      - name: cargo build (x64)
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p usvfs_compat -p usvfs_proxy
-      - name: cargo build (x86)
-        run: cargo build --release --locked --target i686-pc-windows-msvc -p usvfs_compat -p usvfs_proxy
+      - name: cargo xtask dist
+        run: cargo xtask dist
 
-      - name: stage
+      - name: license
         shell: bash
-        run: |
-          .github/scripts/stage.sh x86_64-pc-windows-msvc dist
-          .github/scripts/stage.sh i686-pc-windows-msvc dist
-          cp LICENSE* dist/bin/ 2>/dev/null || true
+        run: cp LICENSE* target/dist/ 2>/dev/null || true
 
       - name: package
         shell: pwsh
         run: |
           $name = "vfs-${{ github.ref_name }}"
-          Compress-Archive -Path dist/bin/* -DestinationPath "$name.zip"
-          Compress-Archive -Path dist/pdb/* -DestinationPath "$name-pdb.zip"
+          Compress-Archive -Path (Get-ChildItem target/dist -File) -DestinationPath "$name.zip"
+          Compress-Archive -Path target/dist/pdb/* -DestinationPath "$name-pdb.zip"
 
       - name: upload artifact
         uses: actions/upload-artifact@v7.0.2

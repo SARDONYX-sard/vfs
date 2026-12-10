@@ -1,3 +1,6 @@
+[alias]
+xtask = "run --package xtask --"
+
 # Link the MSVC CRT statically so the DLL/proxy have no vcruntime140.dll
 # dependency inside injected (game) processes.
 [target.x86_64-pc-windows-msvc]
