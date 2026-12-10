@@ -34,7 +34,9 @@ pub struct Originals {
     pub nt_query_directory_file: NtQueryDirectoryFileFn,
     pub nt_query_directory_file_ex: Option<NtQueryDirectoryFileExFn>,
     pub nt_close: NtCloseFn,
+    pub nt_query_information_file: NtQueryInformationFileFn,
     pub nt_set_information_file: NtSetInformationFileFn,
+    pub nt_query_object: NtQueryObjectFn,
     pub create_process_internal_w: Option<CreateProcessInternalWFn>,
     pub get_module_file_name_w: Option<GetModuleFileNameWFn>,
 }
@@ -145,6 +147,15 @@ pub fn install() -> Result<(), String> {
                 prepare(&mut hooks, ntdll, c"NtClose", nt_close as *const c_void)?,
                 "NtClose",
             )?,
+            nt_query_information_file: req(
+                prepare(
+                    &mut hooks,
+                    ntdll,
+                    c"NtQueryInformationFile",
+                    nt_query_information_file as *const c_void,
+                )?,
+                "NtQueryInformationFile",
+            )?,
             nt_set_information_file: req(
                 prepare(
                     &mut hooks,
@@ -153,6 +164,15 @@ pub fn install() -> Result<(), String> {
                     nt_set_information_file as *const c_void,
                 )?,
                 "NtSetInformationFile",
+            )?,
+            nt_query_object: req(
+                prepare(
+                    &mut hooks,
+                    ntdll,
+                    c"NtQueryObject",
+                    nt_query_object as *const c_void,
+                )?,
+                "NtQueryObject",
             )?,
             create_process_internal_w: prepare(
                 &mut hooks,
@@ -1004,6 +1024,162 @@ unsafe fn rename_impl(
         }
     }
     Some(st)
+}
+
+/// The name a file system reports for `virtual_path` in
+/// `FILE_NAME_INFORMATION`: the path without its drive (`\x\y`) or, for UNC,
+/// `\server\share\x`.
+fn file_name_part(virtual_path: &[u16]) -> &[u16] {
+    if virtual_path.starts_with(&[SEP, SEP]) {
+        &virtual_path[1..]
+    } else if virtual_path.len() > 2 {
+        &virtual_path[2..]
+    } else {
+        &[SEP]
+    }
+}
+
+unsafe extern "system" fn nt_query_information_file(
+    handle: HANDLE,
+    iosb: *mut IO_STATUS_BLOCK,
+    info: *mut c_void,
+    length: u32,
+    class: u32,
+) -> NTSTATUS {
+    let orig = originals().nt_query_information_file;
+    // SAFETY: forwarding.
+    let st = unsafe { orig(handle, iosb, info, length, class) };
+    let prefix = match class {
+        FILE_NAME_INFORMATION_CLASS | FILE_NORMALIZED_NAME_INFORMATION_CLASS => 4,
+        FILE_ALL_INFORMATION_CLASS => FILE_ALL_INFORMATION_NAME_OFFSET + 4,
+        _ => return st,
+    };
+    if !(st == STATUS_SUCCESS || st == STATUS_BUFFER_OVERFLOW) || info.is_null() {
+        return st;
+    }
+    run(
+        || st,
+        |rt, _| {
+            let t = rt.files.get(handle)?;
+            let name = file_name_part(&t.virtual_path);
+            let length = length as usize;
+            if length < prefix {
+                return None;
+            }
+            let bytes = 2 * name.len();
+            let fit = bytes.min((length - prefix) & !1);
+            let b = info.cast::<u8>();
+            // SAFETY: `info` is the caller's buffer of `length` bytes; the
+            // name length word sits at `prefix - 4` and `fit` bytes of name
+            // fit behind it.
+            unsafe {
+                std::ptr::write_unaligned(b.add(prefix - 4) as *mut u32, bytes as u32);
+                std::ptr::copy_nonoverlapping(name.as_ptr().cast::<u8>(), b.add(prefix), fit);
+            }
+            let (status, written) = if fit == bytes {
+                (STATUS_SUCCESS, prefix + bytes)
+            } else {
+                (STATUS_BUFFER_OVERFLOW, length)
+            };
+            if !iosb.is_null() {
+                // SAFETY: caller's status block.
+                unsafe {
+                    (*iosb).Anonymous.Status = status;
+                    (*iosb).Information = written;
+                }
+            }
+            Some(status)
+        },
+    )
+}
+
+/// NT device path of a drive (`C:` -> `\Device\HarddiskVolume3`), cached.
+fn drive_device(letter: u16) -> Option<Vec<u16>> {
+    static CACHE: Mutex<Vec<(u16, Vec<u16>)>> = Mutex::new(Vec::new());
+    let letter = vfs_path::fold_unit(letter);
+    if let Some((_, d)) = CACHE.lock().iter().find(|(l, _)| *l == letter) {
+        return Some(d.clone());
+    }
+    let drive = [letter, b':' as u16, 0];
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: NUL-terminated drive name, writable buffer of the given size.
+    let n = unsafe {
+        windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(
+            drive.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    } as usize;
+    if n == 0 {
+        return None;
+    }
+    let end = buf[..n].iter().position(|&u| u == 0).unwrap_or(n);
+    buf.truncate(end);
+    // A subst drive maps to another DOS path, not to a device.
+    if !buf.starts_with(&vfs_path::utf16(r"\Device\")) {
+        return None;
+    }
+    CACHE.lock().push((letter, buf.clone()));
+    Some(buf)
+}
+
+unsafe extern "system" fn nt_query_object(
+    handle: HANDLE,
+    class: u32,
+    info: *mut c_void,
+    length: u32,
+    return_length: *mut u32,
+) -> NTSTATUS {
+    let orig = originals().nt_query_object;
+    // SAFETY: forwarding.
+    let st = unsafe { orig(handle, class, info, length, return_length) };
+    if class != OBJECT_NAME_INFORMATION_CLASS
+        || !(st == STATUS_SUCCESS
+            || st == STATUS_BUFFER_OVERFLOW
+            || (st == STATUS_INFO_LENGTH_MISMATCH && !return_length.is_null()))
+    {
+        return st;
+    }
+    run(
+        || st,
+        |rt, s| {
+            let t = rt.files.get(handle)?;
+            let v = &t.virtual_path;
+            s.tmp.clear();
+            if v.starts_with(&[SEP, SEP]) {
+                s.tmp.extend_from_slice(&vfs_path::utf16(r"\Device\Mup"));
+            } else {
+                s.tmp.extend_from_slice(&drive_device(*v.first()?)?);
+            }
+            s.tmp.extend_from_slice(file_name_part(v));
+
+            let header = size_of::<UNICODE_STRING>();
+            let need = header + 2 * s.tmp.len() + 2;
+            if !return_length.is_null() {
+                // SAFETY: caller's out pointer.
+                unsafe { *return_length = need as u32 };
+            }
+            if (length as usize) < need || info.is_null() || need > u16::MAX as usize {
+                return Some(if st == STATUS_INFO_LENGTH_MISMATCH {
+                    st
+                } else {
+                    STATUS_BUFFER_OVERFLOW
+                });
+            }
+            // SAFETY: `info` holds `length >= need` bytes: the
+            // UNICODE_STRING header followed by the name and its NUL.
+            unsafe {
+                let text = info.cast::<u8>().add(header).cast::<u16>();
+                std::ptr::copy_nonoverlapping(s.tmp.as_ptr(), text, s.tmp.len());
+                *text.add(s.tmp.len()) = 0;
+                let us = info.cast::<UNICODE_STRING>();
+                (*us).Length = (2 * s.tmp.len()) as u16;
+                (*us).MaximumLength = (2 * s.tmp.len() + 2) as u16;
+                (*us).Buffer = text;
+            }
+            Some(STATUS_SUCCESS)
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
