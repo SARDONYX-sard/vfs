@@ -20,11 +20,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use arc_swap::ArcSwapOption;
 use parking_lot::RwLock;
-use rustc_hash::FxHashMap;
 use vfs_path::SEP;
 
+mod state;
+
+use self::state::State;
 use crate::delta::{
-    DeltaLog, FLAG_DIR, HandleGrant, KIND_ADD, KIND_HANDLE, KIND_REMOVE, ProcessId, Record,
+    DeltaLog, FLAG_DIR, HandleGrant, KIND_ADD, KIND_HANDLE, KIND_REMOVE, ProcessId,
 };
 use crate::shared::Control;
 
@@ -59,61 +61,6 @@ pub struct Grant {
     pub virtual_path: Vec<u16>,
     /// Physical DOS path (`FLAG_REDIRECTED` only).
     pub real_path: Vec<u16>,
-}
-
-#[derive(Default)]
-struct State {
-    epoch: u64,
-    cursor: u32,
-    /// folded virtual path -> change
-    entries: FxHashMap<Vec<u16>, Change>,
-    /// Number of directory entries (ancestor walks are skipped when 0).
-    dirs: usize,
-    /// Handles granted to this process, not imported yet.
-    grants: Vec<Grant>,
-}
-
-impl State {
-    fn apply(&mut self, folded: Vec<u16>, change: Change) {
-        if change.is_dir {
-            self.dirs += 1;
-        }
-        if let Some(old) = self.entries.insert(folded, change)
-            && old.is_dir
-        {
-            self.dirs -= 1;
-        }
-    }
-
-    fn apply_record(&mut self, r: Record<'_>, me: ProcessId) {
-        let source = match r.kind {
-            KIND_ADD => Some(r.source.to_vec()),
-            KIND_REMOVE => None,
-            KIND_HANDLE => {
-                if let Some(g) = HandleGrant::decode(r.source)
-                    && g.process == me
-                {
-                    self.grants.push(Grant {
-                        handle: g.handle,
-                        flags: r.flags,
-                        virtual_path: r.virtual_path.to_vec(),
-                        real_path: g.real_path.to_vec(),
-                    });
-                }
-                return;
-            }
-            _ => return,
-        };
-        let folded = vfs_path::fold(r.virtual_path);
-        self.apply(
-            folded,
-            Change {
-                virtual_path: r.virtual_path.to_vec(),
-                source,
-                is_dir: r.flags & FLAG_DIR != 0,
-            },
-        );
-    }
 }
 
 pub struct Changes {

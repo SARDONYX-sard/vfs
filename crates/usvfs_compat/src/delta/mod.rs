@@ -19,6 +19,10 @@
 //! new epoch (an empty log) on `usvfsClearVirtualMappings`, because MO2 then
 //! relinks everything, including the files created during the last session.
 
+mod grant;
+
+pub use self::grant::{HandleGrant, ProcessId};
+
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use vfs_win::shm::Mapping;
@@ -44,58 +48,6 @@ pub const FLAG_DELETE_INTENT: u16 = 4;
 pub const FLAG_LISTING: u16 = 8;
 /// `KIND_HANDLE`: the listed directory does not exist physically.
 pub const FLAG_VIRTUAL_ONLY: u16 = 16;
-
-/// A process, told apart from later ones that reuse its id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessId {
-    pub pid: u32,
-    /// Creation time (FILETIME).
-    pub created: u64,
-}
-
-/// The source field of a `KIND_HANDLE` record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandleGrant<'a> {
-    pub process: ProcessId,
-    /// Handle value in `process`.
-    pub handle: u64,
-    /// Physical DOS path (`FLAG_REDIRECTED` only).
-    pub real_path: &'a [u16],
-}
-
-/// `pid` (2 units), `created` (4), `handle` (4).
-const GRANT_PREFIX: usize = 10;
-
-impl HandleGrant<'_> {
-    pub fn encode(&self, out: &mut Vec<u16>) {
-        out.clear();
-        let mut put = |v: u64, units: usize| {
-            out.extend((0..units).map(|i| (v >> (16 * i)) as u16));
-        };
-        put(self.process.pid.into(), 2);
-        put(self.process.created, 4);
-        put(self.handle, 4);
-        out.extend_from_slice(self.real_path);
-    }
-
-    pub fn decode(source: &[u16]) -> Option<HandleGrant<'_>> {
-        let (prefix, real_path) = source.split_at_checked(GRANT_PREFIX)?;
-        let get = |r: std::ops::Range<usize>| {
-            prefix[r.clone()]
-                .iter()
-                .enumerate()
-                .fold(0u64, |v, (i, &u)| v | u64::from(u) << (16 * i))
-        };
-        Some(HandleGrant {
-            process: ProcessId {
-                pid: get(0..2) as u32,
-                created: get(2..6),
-            },
-            handle: get(6..10),
-            real_path,
-        })
-    }
-}
 
 #[repr(C)]
 struct DeltaHeader {
@@ -274,49 +226,4 @@ impl DeltaLog {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use vfs_path::utf16;
-
-    #[test]
-    fn append_and_replay() {
-        let name = format!("delta_test_{}", std::process::id());
-        let w = DeltaLog::create(&name, 1).unwrap();
-        let r = DeltaLog::open(&name, 1).unwrap();
-        assert!(w.append(KIND_ADD, 0, &utf16(r"C:\g\a.txt"), &utf16(r"D:\o\a.txt")));
-        assert!(w.append(KIND_REMOVE, FLAG_DIR, &utf16(r"C:\g\d"), &[]));
-        let mut got = Vec::new();
-        let (c, complete) = r.read_from(DeltaLog::start(), |rec| {
-            got.push((
-                rec.kind,
-                rec.flags,
-                rec.virtual_path.to_vec(),
-                rec.source.to_vec(),
-            ))
-        });
-        assert!(complete);
-        assert_eq!(got.len(), 2);
-        assert_eq!(got[0].2, utf16(r"C:\g\a.txt"));
-        assert_eq!(got[0].3, utf16(r"D:\o\a.txt"));
-        assert_eq!(got[1], (KIND_REMOVE, FLAG_DIR, utf16(r"C:\g\d"), vec![]));
-        // Nothing new.
-        assert_eq!(r.read_from(c, |_| panic!()), (c, true));
-    }
-
-    #[test]
-    fn handle_grant_roundtrip() {
-        let real = utf16(r"D:\o\a.txt");
-        let g = HandleGrant {
-            process: ProcessId {
-                pid: 0x1234_5678,
-                created: 0x0123_4567_89ab_cdef,
-            },
-            handle: 0xfedc_ba98_7654_3210,
-            real_path: &real,
-        };
-        let mut buf = Vec::new();
-        g.encode(&mut buf);
-        assert_eq!(HandleGrant::decode(&buf), Some(g));
-        assert_eq!(HandleGrant::decode(&buf[..9]), None);
-    }
-}
+mod tests;
