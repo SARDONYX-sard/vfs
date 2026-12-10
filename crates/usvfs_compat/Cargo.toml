@@ -1,0 +1,34 @@
+[package]
+name = "usvfs_compat"
+description = "Drop-in replacement for usvfs_x64.dll (usvfs ABI) backed by the vfs core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+# The produced DLL must be called usvfs_x64.dll to replace the stock one.
+name = "usvfs_x64"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vfs_core.workspace = true
+vfs_path.workspace = true
+vfs_hook.workspace = true
+vfs_win.workspace = true
+arc-swap.workspace = true
+parking_lot.workspace = true
+windows-sys.workspace = true
+log = { workspace = true, optional = true }
+
+[features]
+default = ["log"]
+# Log through the `log` crate into the shared ring read by usvfsGetLogMessages.
+# Disable for a build where every log statement compiles to nothing.
+log = ["dep:log"]
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
