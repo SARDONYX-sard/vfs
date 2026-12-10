@@ -25,6 +25,8 @@ pub struct ControlBlock {
     pub magic: AtomicU64,
     pub generation: AtomicU64,
     pub snapshot_len: AtomicU64,
+    /// Current delta log epoch (see `crate::delta`); 0 = none yet.
+    pub delta_epoch: AtomicU64,
     pub user_count: AtomicU32,
     /// Bumped whenever `params` changes (seqlock: odd = write in progress).
     pub params_seq: AtomicU32,
@@ -77,6 +79,10 @@ impl Control {
 
     pub fn generation(&self) -> u64 {
         self.block().generation.load(Ordering::Acquire)
+    }
+
+    pub fn delta_epoch(&self) -> u64 {
+        self.block().delta_epoch.load(Ordering::Acquire)
     }
 
     pub fn read_params(&self) -> UsvfsParameters {

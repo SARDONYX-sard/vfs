@@ -18,7 +18,9 @@ use vfs_path::{NtKeyInput, SEP, fold_into, nt_to_key_input};
 use vfs_win::nt::*;
 use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, PROCESS_INFORMATION};
 
+use super::changes::Resolved;
 use super::dir::{self, Query};
+use super::handles::Tracked;
 use super::{HookGuard, Runtime, Scratch, with_scratch};
 use crate::log::{debug, error};
 
@@ -32,6 +34,7 @@ pub struct Originals {
     pub nt_query_directory_file: NtQueryDirectoryFileFn,
     pub nt_query_directory_file_ex: Option<NtQueryDirectoryFileExFn>,
     pub nt_close: NtCloseFn,
+    pub nt_set_information_file: NtSetInformationFileFn,
     pub create_process_internal_w: Option<CreateProcessInternalWFn>,
     pub get_module_file_name_w: Option<GetModuleFileNameWFn>,
 }
@@ -142,6 +145,15 @@ pub fn install() -> Result<(), String> {
                 prepare(&mut hooks, ntdll, c"NtClose", nt_close as *const c_void)?,
                 "NtClose",
             )?,
+            nt_set_information_file: req(
+                prepare(
+                    &mut hooks,
+                    ntdll,
+                    c"NtSetInformationFile",
+                    nt_set_information_file as *const c_void,
+                )?,
+                "NtSetInformationFile",
+            )?,
             create_process_internal_w: prepare(
                 &mut hooks,
                 kbase,
@@ -199,10 +211,18 @@ unsafe fn resolve(rt: &Runtime, oa: *const OBJECT_ATTRIBUTES, s: &mut Scratch) -
     }
     // SAFETY: caller passes the hooked API's OBJECT_ATTRIBUTES.
     let (root, name) = unsafe { ((*oa).RootDirectory, unicode_units((*oa).ObjectName)) };
+    resolve_name(rt, root, name, s)
+}
+
+/// [`resolve`] for a `(RootDirectory, name)` pair.
+fn resolve_name(rt: &Runtime, root: HANDLE, name: &[u16], s: &mut Scratch) -> bool {
     s.dos.clear();
     if !root.is_null() {
         if !rt.dirs.virtual_path_of(root, &mut s.dos) && !peb::current_dir_if(root, &mut s.dos) {
-            return false;
+            match rt.files.get(root) {
+                Some(t) if t.is_dir => s.dos.extend_from_slice(&t.virtual_path),
+                _ => return false,
+            }
         }
         dir::join_virtual(&[], name, &mut s.dos);
     } else {
@@ -230,6 +250,39 @@ fn source_nt(node: NodeRef<'_>, out: &mut Vec<u16>) -> bool {
 fn dos_to_nt_into(dos: &[u16], out: &mut Vec<u16>) {
     out.clear();
     out.extend_from_slice(&vfs_path::dos_to_nt(dos));
+}
+
+/// `\??\C:\x` / `\??\UNC\srv\x` -> `C:\x` / `\\srv\x`.
+fn nt_to_dos(nt: &[u16]) -> Vec<u16> {
+    unc_from_nt_tail(nt.get(4..).unwrap_or_default().to_vec())
+}
+
+/// Remember a handle opened through a redirect.
+///
+/// # Safety
+/// `handle_out` must be the handle the successful call wrote.
+unsafe fn track(
+    rt: &Runtime,
+    handle_out: *mut HANDLE,
+    virtual_path: &[u16],
+    real_path: Vec<u16>,
+    is_dir: bool,
+    delete_intent: bool,
+) {
+    if handle_out.is_null() {
+        return;
+    }
+    // SAFETY: caller contract.
+    let h = unsafe { *handle_out };
+    rt.files.insert(
+        h,
+        Tracked {
+            virtual_path: virtual_path.to_vec(),
+            real_path,
+            is_dir,
+            delete_intent,
+        },
+    );
 }
 
 /// Call `f` with `oa` redirected to the NT path in `target`.
@@ -271,8 +324,19 @@ fn physically_exists(nt: &[u16]) -> bool {
 /// For a path missing from the snapshot, pick a physical target for a
 /// create: the nearest create-target directory, or the source of a virtual
 /// only ancestor. Leaves the target NT path in `s.target`.
-fn create_redirect(snap: &Snapshot<'_>, s: &mut Scratch) -> bool {
-    let Some((node, end)) = snap.deepest(&s.folded) else {
+///
+/// `exclude_self`: the path itself is in the snapshot but its mapping was
+/// removed at runtime, so search from its parent.
+fn create_redirect(snap: &Snapshot<'_>, s: &mut Scratch, exclude_self: bool) -> bool {
+    let key_end = if exclude_self {
+        match s.folded.iter().rposition(|&u| u == SEP) {
+            Some(p) => p,
+            None => return false,
+        }
+    } else {
+        s.folded.len()
+    };
+    let Some((node, end)) = snap.deepest(&s.folded[..key_end]) else {
         return false;
     };
     if !node.is_dir() || end >= s.folded.len() {
@@ -316,12 +380,15 @@ fn create_redirect(snap: &Snapshot<'_>, s: &mut Scratch) -> bool {
 }
 
 /// Shared implementation of NtCreateFile / NtOpenFile.
+#[allow(clippy::too_many_arguments)]
 unsafe fn open_impl(
     rt: &Runtime,
     s: &mut Scratch,
     oa: *const OBJECT_ATTRIBUTES,
     handle_out: *mut HANDLE,
+    access: u32,
     disposition: u32,
+    options: u32,
     call: &dyn Fn(*const OBJECT_ATTRIBUTES) -> NTSTATUS,
 ) -> Option<NTSTATUS> {
     // SAFETY: `oa` is the OBJECT_ATTRIBUTES passed to the hooked API by its caller.
@@ -330,8 +397,36 @@ unsafe fn open_impl(
     }
     let view = rt.view();
     let snap = view.snapshot();
+    let delete_intent = access & DELETE != 0 || options & FILE_DELETE_ON_CLOSE != 0;
+    let want_dir = options & FILE_DIRECTORY_FILE != 0;
 
-    if let Some(snap) = snap
+    // Runtime changes first: they are newer than the snapshot.
+    let removed = match rt.changes.resolve(&s.dos, &s.folded) {
+        Some(Resolved::Source { path, is_dir }) => {
+            dos_to_nt_into(&path, &mut s.target);
+            // SAFETY: `oa` comes from the hooked API's caller; the redirected copy only lives for this call.
+            let st = unsafe { with_redirect(oa, &s.target, call) }?;
+            if nt_success(st) {
+                // SAFETY: the call succeeded and wrote the handle.
+                unsafe {
+                    track(
+                        rt,
+                        handle_out,
+                        &s.dos,
+                        path,
+                        is_dir || want_dir,
+                        delete_intent,
+                    )
+                };
+            }
+            return Some(st);
+        }
+        Some(Resolved::Removed) => true,
+        None => false,
+    };
+
+    if !removed
+        && let Some(snap) = snap
         && let Some(node) = snap.lookup(&s.folded)
     {
         if node.is_dir() {
@@ -359,6 +454,11 @@ unsafe fn open_impl(
                     view.clone(),
                     virtual_only,
                 );
+                if virtual_only {
+                    let real = nt_to_dos(&s.target);
+                    // SAFETY: the call succeeded and wrote the handle.
+                    unsafe { track(rt, handle_out, &s.dos, real, true, delete_intent) };
+                }
             }
             return Some(st);
         }
@@ -371,33 +471,31 @@ unsafe fn open_impl(
             vfs_path::display(&s.target)
         );
         // SAFETY: `oa` comes from the hooked API's caller; the redirected copy only lives for this call.
-        return unsafe { with_redirect(oa, &s.target, call) };
-    }
-
-    // Not in the snapshot: files created at runtime?
-    if rt.dynamic_count.load(std::sync::atomic::Ordering::Acquire) > 0 {
-        let src = rt.dynamic.read().get(&s.folded).map(|(_, src)| src.clone());
-        if let Some(src) = src {
-            dos_to_nt_into(&src, &mut s.target);
-            // SAFETY: `oa` comes from the hooked API's caller; the redirected copy only lives for this call.
-            return unsafe { with_redirect(oa, &s.target, call) };
+        let st = unsafe { with_redirect(oa, &s.target, call) }?;
+        if nt_success(st) {
+            let real = nt_to_dos(&s.target);
+            // SAFETY: the call succeeded and wrote the handle.
+            unsafe { track(rt, handle_out, &s.dos, real, false, delete_intent) };
         }
+        return Some(st);
     }
 
     if is_create_disposition(disposition)
         && let Some(snap) = snap
-        && create_redirect(&snap, s)
+        && create_redirect(&snap, s, removed)
     {
         // SAFETY: `oa` comes from the hooked API's caller; the redirected copy only lives for this call.
         let st = unsafe { with_redirect(oa, &s.target, call) }?;
         if nt_success(st) {
-            let src_dos = s.target[4..].to_vec();
+            let real = nt_to_dos(&s.target);
             debug!(
                 "created {} in {}",
                 vfs_path::display(&s.dos),
-                vfs_path::display(&src_dos)
+                vfs_path::display(&real)
             );
-            rt.add_dynamic(s.folded.clone(), s.dos.clone(), unc_from_nt_tail(src_dos));
+            rt.record_change(&s.dos, Some(&real), want_dir);
+            // SAFETY: the call succeeded and wrote the handle.
+            unsafe { track(rt, handle_out, &s.dos, real, want_dir, delete_intent) };
         }
         return Some(st);
     }
@@ -453,7 +551,18 @@ unsafe extern "system" fn nt_create_file(
     // SAFETY: arguments are forwarded unchanged from the hooked NtCreateFile call.
     run(
         || call(oa),
-        |rt, s| unsafe { open_impl(rt, s, oa, file_handle, disposition, &call) },
+        |rt, s| unsafe {
+            open_impl(
+                rt,
+                s,
+                oa,
+                file_handle,
+                desired_access,
+                disposition,
+                options,
+                &call,
+            )
+        },
     )
 }
 
@@ -473,7 +582,18 @@ unsafe extern "system" fn nt_open_file(
     // SAFETY: arguments are forwarded unchanged from the hooked NtOpenFile call.
     run(
         || call(oa),
-        |rt, s| unsafe { open_impl(rt, s, oa, file_handle, FILE_OPEN, &call) },
+        |rt, s| unsafe {
+            open_impl(
+                rt,
+                s,
+                oa,
+                file_handle,
+                desired_access,
+                FILE_OPEN,
+                options,
+                &call,
+            )
+        },
     )
 }
 
@@ -489,6 +609,15 @@ unsafe fn query_by_name_impl(
         return None;
     }
     let view = rt.view();
+    match rt.changes.resolve(&s.dos, &s.folded) {
+        Some(Resolved::Source { path, .. }) => {
+            dos_to_nt_into(&path, &mut s.target);
+            // SAFETY: `oa` comes from the hooked API's caller; the redirected copy only lives for this call.
+            return unsafe { with_redirect(oa, &s.target, call) };
+        }
+        Some(Resolved::Removed) => return None,
+        None => {}
+    }
     if let Some(snap) = view.snapshot()
         && let Some(node) = snap.lookup(&s.folded)
     {
@@ -505,14 +634,6 @@ unsafe fn query_by_name_impl(
             return unsafe { with_redirect(oa, &s.target, call) };
         }
         return None;
-    }
-    if rt.dynamic_count.load(std::sync::atomic::Ordering::Acquire) > 0 {
-        let src = rt.dynamic.read().get(&s.folded).map(|(_, src)| src.clone());
-        if let Some(src) = src {
-            dos_to_nt_into(&src, &mut s.target);
-            // SAFETY: `oa` comes from the hooked API's caller; the redirected copy only lives for this call.
-            return unsafe { with_redirect(oa, &s.target, call) };
-        }
     }
     None
 }
@@ -654,13 +775,235 @@ unsafe extern "system" fn nt_query_directory_file_ex(
 
 unsafe extern "system" fn nt_close(handle: HANDLE) -> NTSTATUS {
     let orig = originals().nt_close;
-    if let Some(rt) = super::get()
-        && !rt.dirs.is_empty()
-    {
+    let Some(rt) = super::get() else {
+        // SAFETY: forwarding.
+        return unsafe { orig(handle) };
+    };
+    // Forget the handle before it is closed: once closed, its value can be
+    // reused by another thread's open.
+    if !rt.dirs.is_empty() {
         rt.dirs.remove(handle);
     }
+    let tracked = rt.files.take(handle);
     // SAFETY: forwarding.
-    unsafe { orig(handle) }
+    let st = unsafe { orig(handle) };
+    if let Some(t) = tracked
+        && t.delete_intent
+        && nt_success(st)
+    {
+        run(
+            || (),
+            |rt, s| {
+                after_delete_intent_close(rt, s, &t);
+                Some(())
+            },
+        );
+    }
+    st
+}
+
+/// A handle that could delete its file was closed: if the file is gone,
+/// drop its virtual mapping for every process.
+fn after_delete_intent_close(rt: &Runtime, s: &mut Scratch, t: &Tracked) {
+    dos_to_nt_into(&t.real_path, &mut s.target);
+    if physically_exists(&s.target) {
+        return;
+    }
+    fold_into(&t.virtual_path, &mut s.folded);
+    if t.is_dir {
+        // Other mods may still provide content for this directory.
+        let view = rt.view();
+        if let Some(snap) = view.snapshot()
+            && let Some(node) = snap.lookup(&s.folded)
+        {
+            for c in node.children() {
+                s.dos.clear();
+                s.dos.extend_from_slice(&t.virtual_path);
+                s.dos.push(SEP);
+                s.dos.extend_from_slice(c.name());
+                fold_into(&s.dos, &mut s.tmp);
+                if rt.changes.resolve(&s.dos, &s.tmp) != Some(Resolved::Removed) {
+                    return;
+                }
+            }
+        }
+        if rt.changes.has_added_below(&s.folded) {
+            return;
+        }
+    }
+    debug!("deleted {}", vfs_path::display(&t.virtual_path));
+    rt.record_change(&t.virtual_path, None, t.is_dir);
+}
+
+unsafe extern "system" fn nt_set_information_file(
+    handle: HANDLE,
+    iosb: *mut IO_STATUS_BLOCK,
+    info: *const c_void,
+    length: u32,
+    class: u32,
+) -> NTSTATUS {
+    let orig = originals().nt_set_information_file;
+    // SAFETY: forwarding (possibly with a rewritten information buffer).
+    let call = |buf: *const c_void, len: u32| unsafe { orig(handle, iosb, buf, len, class) };
+    if !matches!(
+        class,
+        FILE_RENAME_INFORMATION_CLASS
+            | FILE_RENAME_INFORMATION_EX_CLASS
+            | FILE_LINK_INFORMATION_CLASS
+            | FILE_LINK_INFORMATION_EX_CLASS
+    ) || info.is_null()
+        || (length as usize) < rename_info::NAME
+    {
+        return call(info, length);
+    }
+    run(
+        || call(info, length),
+        // SAFETY: `info` is the caller's buffer of `length` bytes.
+        |rt, s| unsafe { rename_impl(rt, s, handle, info, length, class, &call) },
+    )
+}
+
+/// Rename / hard link: translate the destination like a create, then move
+/// the virtual mappings.
+///
+/// # Safety
+/// `info` must be readable for `length` bytes (>= `rename_info::NAME`).
+unsafe fn rename_impl(
+    rt: &Runtime,
+    s: &mut Scratch,
+    handle: HANDLE,
+    info: *const c_void,
+    length: u32,
+    class: u32,
+    call: &dyn Fn(*const c_void, u32) -> NTSTATUS,
+) -> Option<NTSTATUS> {
+    use rename_info::{NAME, NAME_LENGTH, ROOT};
+    let p = info as *const u8;
+    // SAFETY: caller contract; the header fields lie below `NAME <= length`.
+    let (root, name_bytes) = unsafe {
+        (
+            std::ptr::read_unaligned(p.add(ROOT) as *const HANDLE),
+            std::ptr::read_unaligned(p.add(NAME_LENGTH) as *const u32) as usize,
+        )
+    };
+    if NAME + name_bytes > length as usize {
+        return None;
+    }
+    let mut name = vec![0u16; name_bytes / 2];
+    // SAFETY: the name lies inside the caller's buffer (checked above).
+    unsafe {
+        std::ptr::copy_nonoverlapping(p.add(NAME), name.as_mut_ptr().cast::<u8>(), name.len() * 2)
+    };
+    let src = rt.files.get(handle);
+
+    // Virtual destination path.
+    if !root.is_null() || nt_to_key_input(&name).is_some() {
+        if !resolve_name(rt, root, &name, s) {
+            return None;
+        }
+    } else if !name.contains(&SEP) {
+        // Plain new name: same directory as the source.
+        let src = src.as_ref()?;
+        let parent = src.virtual_path.iter().rposition(|&u| u == SEP)?;
+        s.dos.clear();
+        s.dos.extend_from_slice(&src.virtual_path[..parent]);
+        s.dos.push(SEP);
+        s.dos.extend_from_slice(&name);
+        fold_into(&s.dos, &mut s.folded);
+    } else {
+        return None;
+    }
+
+    // Physical destination.
+    let view = rt.view();
+    let snap = view.snapshot();
+    let redirected = match rt.changes.resolve(&s.dos, &s.folded) {
+        Some(Resolved::Source { path, .. }) => {
+            dos_to_nt_into(&path, &mut s.target);
+            true
+        }
+        Some(Resolved::Removed) => snap.is_some_and(|sn| create_redirect(&sn, s, true)),
+        None => match snap {
+            Some(sn) => match sn.lookup(&s.folded) {
+                Some(node) => !node.is_dir() && source_nt(node, &mut s.target),
+                None => create_redirect(&sn, s, false),
+            },
+            None => false,
+        },
+    };
+    if !redirected && src.is_none() {
+        return None;
+    }
+
+    let st = if redirected {
+        let total = NAME + 2 * s.target.len();
+        let mut buf = vec![0u64; total.div_ceil(8)];
+        let b = buf.as_mut_ptr().cast::<u8>();
+        // SAFETY: `buf` holds `total` bytes; the flags word is copied from
+        // the caller's header, then RootDirectory (null), the length and the
+        // new name are written.
+        unsafe {
+            std::ptr::copy_nonoverlapping(p, b, ROOT);
+            std::ptr::write_unaligned(b.add(ROOT) as *mut HANDLE, std::ptr::null_mut());
+            std::ptr::write_unaligned(b.add(NAME_LENGTH) as *mut u32, (2 * s.target.len()) as u32);
+            std::ptr::copy_nonoverlapping(
+                s.target.as_ptr().cast::<u8>(),
+                b.add(NAME),
+                2 * s.target.len(),
+            );
+        }
+        call(b as *const c_void, total as u32)
+    } else {
+        call(info, length)
+    };
+
+    if !nt_success(st) {
+        return Some(st);
+    }
+
+    let dest_virtual = s.dos.clone();
+    let real_dest = if redirected {
+        nt_to_dos(&s.target)
+    } else {
+        dest_virtual.clone()
+    };
+    let is_dir = match &src {
+        Some(t) => t.is_dir,
+        None => vfs_win::fs::dir_metadata(&real_dest).is_some(),
+    };
+    let is_link = matches!(
+        class,
+        FILE_LINK_INFORMATION_CLASS | FILE_LINK_INFORMATION_EX_CLASS
+    );
+    debug!(
+        "{} {} -> {} ({})",
+        if is_link { "link" } else { "rename" },
+        src.as_ref()
+            .map(|t| vfs_path::display(&t.virtual_path))
+            .unwrap_or_default(),
+        vfs_path::display(&dest_virtual),
+        vfs_path::display(&real_dest)
+    );
+    if !is_link && let Some(t) = &src {
+        rt.record_change(&t.virtual_path, None, t.is_dir);
+    }
+    if redirected {
+        rt.record_change(&dest_virtual, Some(&real_dest), is_dir);
+    }
+    if !is_link {
+        let moved = Tracked {
+            virtual_path: dest_virtual,
+            real_path: real_dest,
+            is_dir,
+            delete_intent: src.as_ref().is_some_and(|t| t.delete_intent),
+        };
+        if src.is_some() {
+            rt.files.update(handle, moved);
+        } else {
+            rt.files.insert(handle, moved);
+        }
+    }
+    Some(st)
 }
 
 // ---------------------------------------------------------------------------

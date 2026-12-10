@@ -11,6 +11,7 @@
 pub mod api;
 pub mod controller;
 pub mod crash;
+pub mod delta;
 pub mod log;
 pub mod params;
 pub mod runtime;

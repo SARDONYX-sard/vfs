@@ -8,16 +8,16 @@
 //!
 //! No locks, no allocation, no per-layer probing.
 
+pub mod changes;
 pub mod dir;
+pub mod handles;
 pub mod hooks;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use vfs_core::Snapshot;
 use vfs_win::shm::Mapping;
 
@@ -50,34 +50,6 @@ impl SnapView {
     }
 }
 
-/// Files created through a create-target redirect while this process runs.
-#[derive(Default)]
-pub struct DynamicOverlay {
-    /// folded virtual DOS path -> (original-case virtual path, source DOS path)
-    entries: HashMap<Vec<u16>, (Vec<u16>, Vec<u16>)>,
-}
-
-impl DynamicOverlay {
-    pub fn get(&self, folded: &[u16]) -> Option<&(Vec<u16>, Vec<u16>)> {
-        self.entries.get(folded)
-    }
-
-    /// Entries directly inside `folded_dir`.
-    pub fn children_of<'a>(
-        &'a self,
-        folded_dir: &'a [u16],
-    ) -> impl Iterator<Item = (&'a [u16], &'a [u16])> + 'a {
-        self.entries.iter().filter_map(move |(k, (virt, src))| {
-            let rest = k.strip_prefix(folded_dir)?.strip_prefix(&[vfs_path::SEP])?;
-            if rest.is_empty() || rest.contains(&vfs_path::SEP) {
-                return None;
-            }
-            let name = &virt[virt.len() - rest.len()..];
-            Some((name, &src[..]))
-        })
-    }
-}
-
 pub struct Runtime {
     pub params: UsvfsParameters,
     instance: String,
@@ -85,8 +57,10 @@ pub struct Runtime {
     view: ArcSwap<SnapView>,
     refresh_lock: Mutex<()>,
     pub dirs: dir::DirTable,
-    pub dynamic: RwLock<DynamicOverlay>,
-    pub dynamic_count: AtomicUsize,
+    /// Handles opened through a redirect.
+    pub files: handles::HandleTable,
+    /// Runtime changes shared through the delta log.
+    pub changes: changes::Changes,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -103,22 +77,23 @@ impl Runtime {
             .map_err(|e| format!("cannot open vfs instance {instance}: {e}"))?;
         let rt = Runtime {
             params,
-            instance,
             control,
             view: ArcSwap::from_pointee(SnapView::empty()),
             refresh_lock: Mutex::new(()),
             dirs: dir::DirTable::default(),
-            dynamic: RwLock::new(DynamicOverlay::default()),
-            dynamic_count: AtomicUsize::new(0),
+            files: handles::HandleTable::default(),
+            changes: changes::Changes::new(&instance),
+            instance,
         };
         rt.refresh();
         Ok(rt)
     }
 
     /// The current snapshot view (remaps if the controller published a newer
-    /// generation).
+    /// generation) after catching up with the runtime changes.
     #[inline]
     pub fn view(&self) -> Arc<SnapView> {
+        self.changes.sync(&self.control);
         let cur = self.view.load_full();
         if self.control.generation() == cur.generation {
             return cur;
@@ -169,11 +144,11 @@ impl Runtime {
         }
     }
 
-    pub fn add_dynamic(&self, folded: Vec<u16>, virtual_path: Vec<u16>, source: Vec<u16>) {
-        let mut d = self.dynamic.write();
-        if d.entries.insert(folded, (virtual_path, source)).is_none() {
-            self.dynamic_count.fetch_add(1, Ordering::Release);
-        }
+    /// Record a runtime change (see [`changes`]); `source == None` removes
+    /// the virtual mapping of `virtual_path`.
+    pub fn record_change(&self, virtual_path: &[u16], source: Option<&[u16]>, is_dir: bool) {
+        self.changes
+            .record(&self.control, virtual_path, source, is_dir);
     }
 
     /// Current parameters (the controller may update them at runtime).

@@ -293,27 +293,66 @@ unsafe fn build_entries(
         }
     }
 
-    let mut put = |e: Entry, out: &mut Vec<Entry>| match by_name.get(&e.folded) {
-        Some(&i) => out[i] = e,
-        None => {
-            by_name.insert(e.folded.clone(), out.len());
-            out.push(e);
+    // Physical entries shadowed by virtual ones, restored when the virtual
+    // mapping was removed at runtime.
+    let physical_count = out.len();
+    let mut shadowed: HashMap<Vec<u16>, Entry> = HashMap::new();
+    let put = |e: Entry,
+               out: &mut Vec<Entry>,
+               by_name: &mut HashMap<Vec<u16>, usize>,
+               shadowed: &mut HashMap<Vec<u16>, Entry>| {
+        match by_name.get(&e.folded) {
+            Some(&i) => {
+                let old = std::mem::replace(&mut out[i], e);
+                if i < physical_count {
+                    shadowed.entry(old.folded.clone()).or_insert(old);
+                }
+            }
+            None => {
+                by_name.insert(e.folded.clone(), out.len());
+                out.push(e);
+            }
         }
     };
 
     if let Some(snap) = dir.view.snapshot() {
         let node = snap.node(dir.node);
         for c in node.children() {
-            put(Entry::virtual_(c.name(), c.metadata()), &mut out);
+            put(
+                Entry::virtual_(c.name(), c.metadata()),
+                &mut out,
+                &mut by_name,
+                &mut shadowed,
+            );
         }
     }
-    if rt.dynamic_count.load(Ordering::Acquire) > 0 {
-        let d = rt.dynamic.read();
-        for (name, src) in d.children_of(&dir.folded) {
-            if let Some(m) = vfs_win::fs::metadata(src) {
-                put(Entry::virtual_(name, m), &mut out);
+    let mut removed: Vec<Vec<u16>> = Vec::new();
+    for (name, src, _) in rt.changes.children_of(&dir.folded) {
+        match src {
+            Some(src) => {
+                if let Some(m) = vfs_win::fs::metadata(&src) {
+                    put(
+                        Entry::virtual_(&name, m),
+                        &mut out,
+                        &mut by_name,
+                        &mut shadowed,
+                    );
+                }
+            }
+            None => {
+                let folded = fold(&name);
+                if let Some(&i) = by_name.get(&folded) {
+                    match shadowed.remove(&folded) {
+                        Some(phys) => out[i] = phys,
+                        None if i >= physical_count => removed.push(folded),
+                        None => {}
+                    }
+                }
             }
         }
+    }
+    if !removed.is_empty() {
+        out.retain(|e| !removed.contains(&e.folded));
     }
 
     // NTFS-like order: "." and ".." first, then by folded name.

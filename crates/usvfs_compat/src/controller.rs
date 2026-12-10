@@ -17,6 +17,7 @@ use vfs_path::{SEP, fold, normalize_dos};
 use vfs_win::fs;
 use vfs_win::shm::Mapping;
 
+use crate::delta::DeltaLog;
 use crate::log::{debug, info, warning};
 use crate::params::UsvfsParameters;
 use crate::shared::{Control, SharedConfig, snapshot_name};
@@ -58,6 +59,8 @@ struct State {
     last_change: Instant,
     /// Latest published generation (kept open so new processes can map it).
     published: Option<Mapping>,
+    /// Delta log of the current epoch (kept open for the instance lifetime).
+    delta: Option<DeltaLog>,
 }
 
 pub struct Controller {
@@ -92,6 +95,7 @@ pub fn connect(params: &UsvfsParameters, reset: bool) -> Result<(), u32> {
         config = c;
         published = Some(map);
     }
+    let delta = open_delta(&control, &instance, reset);
     let ctrl = Arc::new(Controller {
         params: RwLock::new(*params),
         control,
@@ -103,6 +107,7 @@ pub fn connect(params: &UsvfsParameters, reset: bool) -> Result<(), u32> {
             dirty: reset,
             last_change: Instant::now(),
             published,
+            delta,
         }),
         wake: Condvar::new(),
         stop: AtomicBool::new(false),
@@ -115,6 +120,30 @@ pub fn connect(params: &UsvfsParameters, reset: bool) -> Result<(), u32> {
     *PUBLISHER.lock() = Some(std::thread::spawn(move || publisher_loop(weak)));
     info!("connected to vfs instance {instance} (reset: {reset})");
     Ok(())
+}
+
+/// Keep the current delta log open, or start a new epoch (`fresh`, or no
+/// epoch yet).
+fn open_delta(control: &Control, instance: &str, fresh: bool) -> Option<DeltaLog> {
+    let b = control.block();
+    let cur = b.delta_epoch.load(Ordering::Acquire);
+    if !fresh
+        && cur != 0
+        && let Ok(log) = DeltaLog::create(instance, cur)
+    {
+        return Some(log);
+    }
+    let epoch = cur + 1;
+    match DeltaLog::create(instance, epoch) {
+        Ok(log) => {
+            b.delta_epoch.store(epoch, Ordering::Release);
+            Some(log)
+        }
+        Err(e) => {
+            warning!("cannot create delta log {epoch}: {e}");
+            None
+        }
+    }
 }
 
 fn load_published(
@@ -230,6 +259,9 @@ impl Controller {
     pub fn clear_mappings(&self) {
         let mut st = self.state.lock();
         st.builder.clear();
+        // Runtime changes of the last session are relinked by the caller.
+        let instance = self.params.read().instance().to_owned();
+        st.delta = open_delta(&self.control, &instance, true);
         self.changed(&mut st);
     }
 
