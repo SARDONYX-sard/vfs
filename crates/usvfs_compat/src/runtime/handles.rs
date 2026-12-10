@@ -2,7 +2,9 @@
 //!
 //! Needed to report the virtual name of a redirected handle
 //! (`NtQueryInformationFile`, `NtQueryObject`), to rename it, and to notice
-//! that a virtual file was deleted when its handle is closed.
+//! that a virtual file was deleted when its handle is closed. A handle
+//! duplicated into another hooked process is handed over through the delta
+//! log (`crate::delta::KIND_HANDLE`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,6 +12,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use vfs_win::nt::HANDLE;
+use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessId, GetProcessTimes};
+
+use crate::delta::ProcessId;
 
 const SHARDS: usize = 16;
 
@@ -23,6 +29,41 @@ pub struct Tracked {
     pub is_dir: bool,
     /// Opened with `DELETE` access or `FILE_DELETE_ON_CLOSE`.
     pub delete_intent: bool,
+}
+
+/// Identify the process behind a process handle (`None` if the handle lacks
+/// `PROCESS_QUERY_LIMITED_INFORMATION` or is not a process handle).
+///
+/// # Safety
+/// `process` must be a handle owned by the caller for the duration of the
+/// call (or a pseudo handle), so it cannot be closed and reused meanwhile.
+pub unsafe fn process_id(process: HANDLE) -> Option<ProcessId> {
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: caller contract for `process`; both calls only fail for an
+    // unsuitable handle; the out pointers are valid locals.
+    let (pid, ok) = unsafe {
+        (
+            GetProcessId(process),
+            GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user),
+        )
+    };
+    (pid != 0 && ok != 0).then(|| ProcessId {
+        pid,
+        created: u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime),
+    })
+}
+
+/// This process.
+pub fn current_process_id() -> ProcessId {
+    // SAFETY: the current-process pseudo handle is always valid.
+    unsafe { process_id(GetCurrentProcess()) }.unwrap_or(ProcessId {
+        pid: std::process::id(),
+        created: 0,
+    })
 }
 
 #[derive(Default)]

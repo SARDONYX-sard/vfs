@@ -84,6 +84,13 @@ pub struct DirState {
     enumeration: Mutex<Option<Enumeration>>,
 }
 
+impl DirState {
+    /// Opened through a redirect: the physical directory does not exist.
+    pub fn is_virtual_only(&self) -> bool {
+        self.virtual_only
+    }
+}
+
 #[derive(Default)]
 pub struct DirTable {
     map: RwLock<HashMap<usize, Arc<DirState>>>,

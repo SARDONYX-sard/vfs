@@ -153,6 +153,8 @@ append-only log of records:
 ```text
 ADD    virtual path -> physical path   (file or directory)
 REMOVE virtual path                    (the virtual mapping is gone)
+HANDLE virtual path, target process, handle value, physical path, flags
+                                       (a tracked handle duplicated into another process, 7.5)
 ```
 
 - **Append** is lock free: a writer reserves space with one `fetch_add` on the
@@ -314,7 +316,16 @@ when no other mod still provides content for it.
 
 Handles duplicated inside the process (`DuplicateHandle`) inherit the
 tracking of their source, so a delete through a duplicate is noticed when the
-last tracked handle is closed. A directory reopened relative to a redirected
+last tracked handle is closed. A tracked handle duplicated into another
+process is handed over through a `HANDLE` record in the delta log: it names
+the target by process id and creation time (so a later process reusing the
+id ignores it), the handle value there, the virtual and physical paths and
+whether the handle has delete intent or a merged directory listing. The
+duplicating process publishes it before it can pass the handle value on, and
+the target adopts it during the replay at the start of its next hooked call
+(`NtClose` and `NtDuplicateObject` replay too), so the duplicate reports its
+virtual name and a delete through it leaves the overlay. This adds nothing to
+the hot path: the replay check is the same two atomic loads. A directory reopened relative to a redirected
 handle (`remove_dir_all` opens each directory again, by an empty name
 relative to itself, to delete it) is tracked with its physical location, so
 `std::fs::remove_dir_all` removes a directory merged from several mods
@@ -400,4 +411,7 @@ exception continue.
 - The C++ exports of the stock DLL (`usvfs::SharedParameters`,
   `CreateHookContext`): they are internal to usvfs and its own proxy, and MO2
   does not import them.
-- Handles duplicated into another process are not tracked there.
+- Handles pulled out of another process (`DuplicateHandle` whose source
+  process is not the caller) are not tracked: only the process that owns the
+  tracked handle can hand it over. Neither are duplicates into a process
+  whose handle lacks `PROCESS_QUERY_LIMITED_INFORMATION`.

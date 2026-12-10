@@ -9,6 +9,10 @@
 //!   the call goes to the real path as if the overlay had no entry. A removed
 //!   directory hides its virtual subtree.
 //!
+//! The log also carries handles that a hooked process duplicated into another
+//! one (`KIND_HANDLE`): the target process picks up the ones addressed to it
+//! during the same replay, see [`Grant`].
+//!
 //! The hot path cost when nothing changed is two atomic loads.
 
 use std::sync::Arc;
@@ -19,7 +23,9 @@ use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use vfs_path::SEP;
 
-use crate::delta::{DeltaLog, FLAG_DIR, KIND_ADD, KIND_REMOVE, Record};
+use crate::delta::{
+    DeltaLog, FLAG_DIR, HandleGrant, KIND_ADD, KIND_HANDLE, KIND_REMOVE, ProcessId, Record,
+};
 use crate::shared::Control;
 
 /// One runtime change.
@@ -42,6 +48,19 @@ pub enum Resolved {
     Source { path: Vec<u16>, is_dir: bool },
 }
 
+/// A tracked handle that another process duplicated into this one.
+#[derive(Debug, Clone)]
+pub struct Grant {
+    /// Handle value in this process.
+    pub handle: u64,
+    /// `delta::FLAG_*`.
+    pub flags: u16,
+    /// Original-case virtual DOS path.
+    pub virtual_path: Vec<u16>,
+    /// Physical DOS path (`FLAG_REDIRECTED` only).
+    pub real_path: Vec<u16>,
+}
+
 #[derive(Default)]
 struct State {
     epoch: u64,
@@ -50,6 +69,8 @@ struct State {
     entries: FxHashMap<Vec<u16>, Change>,
     /// Number of directory entries (ancestor walks are skipped when 0).
     dirs: usize,
+    /// Handles granted to this process, not imported yet.
+    grants: Vec<Grant>,
 }
 
 impl State {
@@ -64,10 +85,23 @@ impl State {
         }
     }
 
-    fn apply_record(&mut self, r: Record<'_>) {
+    fn apply_record(&mut self, r: Record<'_>, me: ProcessId) {
         let source = match r.kind {
             KIND_ADD => Some(r.source.to_vec()),
             KIND_REMOVE => None,
+            KIND_HANDLE => {
+                if let Some(g) = HandleGrant::decode(r.source)
+                    && g.process == me
+                {
+                    self.grants.push(Grant {
+                        handle: g.handle,
+                        flags: r.flags,
+                        virtual_path: r.virtual_path.to_vec(),
+                        real_path: g.real_path.to_vec(),
+                    });
+                }
+                return;
+            }
             _ => return,
         };
         let folded = vfs_path::fold(r.virtual_path);
@@ -84,6 +118,8 @@ impl State {
 
 pub struct Changes {
     instance: String,
+    /// This process, to pick up the handles granted to it.
+    me: ProcessId,
     log: ArcSwapOption<DeltaLog>,
     /// Epoch and log position this process has replayed up to.
     seen_epoch: AtomicU64,
@@ -93,9 +129,10 @@ pub struct Changes {
 }
 
 impl Changes {
-    pub fn new(instance: &str) -> Changes {
+    pub fn new(instance: &str, me: ProcessId) -> Changes {
         Changes {
             instance: instance.to_owned(),
+            me,
             log: ArcSwapOption::empty(),
             seen_epoch: AtomicU64::new(0),
             seen_reserved: AtomicU32::new(0),
@@ -105,29 +142,34 @@ impl Changes {
     }
 
     /// Replay new records (and follow epoch changes). Cheap when nothing
-    /// changed.
+    /// changed. Returns true when handles granted to this process are
+    /// waiting in [`Changes::take_grants`].
     #[inline]
-    pub fn sync(&self, control: &Control) {
+    #[must_use]
+    pub fn sync(&self, control: &Control) -> bool {
         let epoch = control.delta_epoch();
         if epoch == self.seen_epoch.load(Ordering::Acquire) {
             match &*self.log.load() {
                 Some(log) if log.reserved() == self.seen_reserved.load(Ordering::Acquire) => {
-                    return;
+                    return false;
                 }
-                None if epoch == 0 => return,
+                None if epoch == 0 => return false,
                 _ => {}
             }
         }
-        self.sync_slow(epoch);
+        self.sync_slow(epoch)
     }
 
     #[cold]
-    fn sync_slow(&self, epoch: u64) {
+    fn sync_slow(&self, epoch: u64) -> bool {
         let mut st = self.state.write();
         if st.epoch != epoch {
+            // Granted handles stay valid across epochs.
+            let grants = std::mem::take(&mut st.grants);
             *st = State {
                 epoch,
                 cursor: DeltaLog::start(),
+                grants,
                 ..State::default()
             };
             self.log
@@ -137,28 +179,55 @@ impl Changes {
         let Some(log) = log else {
             // No log for this epoch (yet): only local changes.
             self.seen_epoch.store(epoch, Ordering::Release);
-            return;
+            return !st.grants.is_empty();
         };
         let reserved = log.reserved();
-        let (cursor, complete) = log.read_from(st.cursor, |r| st.apply_record(r));
+        let me = self.me;
+        let (cursor, complete) = log.read_from(st.cursor, |r| st.apply_record(r, me));
         st.cursor = cursor;
         self.nonempty
             .store(!st.entries.is_empty(), Ordering::Release);
         self.seen_reserved
             .store(if complete { reserved } else { cursor }, Ordering::Release);
         self.seen_epoch.store(epoch, Ordering::Release);
+        !st.grants.is_empty()
+    }
+
+    /// The handles granted to this process since the last call.
+    pub fn take_grants(&self) -> Vec<Grant> {
+        std::mem::take(&mut self.state.write().grants)
+    }
+
+    /// Hand a tracked handle to another process (see [`Grant`]). Returns
+    /// false when the shared log is unavailable or full: the handle then
+    /// stays untracked there.
+    pub fn grant(
+        &self,
+        control: &Control,
+        grant: &HandleGrant<'_>,
+        flags: u16,
+        virtual_path: &[u16],
+    ) -> bool {
+        let _ = self.sync(control);
+        let mut src = Vec::new();
+        grant.encode(&mut src);
+        match &*self.log.load() {
+            Some(log) => log.append(KIND_HANDLE, flags, virtual_path, &src),
+            None => false,
+        }
     }
 
     /// Record a change for every hooked process (or only for this one when
-    /// the shared log is unavailable or full).
+    /// the shared log is unavailable or full). Returns true like
+    /// [`Changes::sync`].
     pub fn record(
         &self,
         control: &Control,
         virtual_path: &[u16],
         source: Option<&[u16]>,
         is_dir: bool,
-    ) {
-        self.sync(control);
+    ) -> bool {
+        let mut grants = self.sync(control);
         let flags = if is_dir { FLAG_DIR } else { 0 };
         let (kind, src) = match source {
             Some(s) => (KIND_ADD, s),
@@ -169,7 +238,7 @@ impl Changes {
             None => false,
         };
         if shared {
-            self.sync(control);
+            grants |= self.sync(control);
         } else {
             let mut st = self.state.write();
             st.apply(
@@ -182,6 +251,7 @@ impl Changes {
             );
             self.nonempty.store(true, Ordering::Release);
         }
+        grants
     }
 
     #[inline]

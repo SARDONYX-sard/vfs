@@ -222,6 +222,8 @@ fn run<R>(
     let Some(_guard) = HookGuard::enter() else {
         return fallback();
     };
+    // Handles duplicated into this process must be known before any lookup.
+    rt.sync();
     let r = catch_unwind(AssertUnwindSafe(|| with_scratch(|s| body(rt, s)).flatten()));
     match r {
         Ok(Some(v)) => v,
@@ -885,6 +887,7 @@ unsafe extern "system" fn nt_close(handle: HANDLE) -> NTSTATUS {
         // SAFETY: forwarding.
         return unsafe { orig(handle) };
     };
+    rt.sync();
     // Forget the handle before it is closed: once closed, its value can be
     // reused by another thread's open.
     if !rt.dirs.is_empty() {
@@ -921,7 +924,10 @@ fn is_current_process(process: HANDLE) -> bool {
 }
 
 /// Keep tracking duplicated handles: a delete through a duplicate, or a name
-/// query on it, must behave like on the original.
+/// query on it, must behave like on the original. A duplicate in another
+/// process is handed over through the delta log; that process adopts it on
+/// its next hooked call. Duplicates pulled out of another process (source
+/// process not this one) are not tracked.
 unsafe extern "system" fn nt_duplicate_object(
     source_process: HANDLE,
     source_handle: HANDLE,
@@ -947,6 +953,7 @@ unsafe extern "system" fn nt_duplicate_object(
         };
     };
     let close_source = options & DUPLICATE_CLOSE_SOURCE != 0;
+    rt.sync();
     // Cheap pre-check: only handles we track matter.
     let tracked = rt.files.get(source_handle);
     let dir = rt.dirs.get(source_handle);
@@ -969,11 +976,19 @@ unsafe extern "system" fn nt_duplicate_object(
             options,
         )
     };
-    if !ours || !nt_success(st) || target_handle.is_null() || !is_current_process(target_process) {
+    if !ours || !nt_success(st) || target_handle.is_null() {
         return st;
     }
     // SAFETY: written by the successful call.
     let new = unsafe { *target_handle };
+    if !is_current_process(target_process) {
+        // SAFETY: the caller's process handle, valid during its call.
+        if let Some(target) = unsafe { super::handles::process_id(target_process) } {
+            let _guard = HookGuard::enter();
+            rt.grant_handle(target, new, tracked.as_deref(), dir.as_deref());
+        }
+        return st;
+    }
     if let Some(t) = tracked {
         let delete_intent = if options & DUPLICATE_SAME_ACCESS != 0 {
             t.delete_intent

@@ -200,6 +200,7 @@ fn runtime_changes_end_to_end() {
     let mod_b = root.join("modB");
     write(&mod_b.join("override.txt"), "modB");
     write(&mod_b.join("sub").join("b.txt"), "b");
+    write(&mod_b.join("sub").join("c.txt"), "c");
     let overwrite = root.join("overwrite");
     std::fs::create_dir_all(&overwrite).unwrap();
 
@@ -245,6 +246,8 @@ fn runtime_changes_end_to_end() {
             format!(r"apclist:{d}"),
             format!(r"dupdelete:{d}\sub\b.txt"),
             format!(r"list:{d}\sub"),
+            format!(r"xdup:{d}\sub\c.txt"),
+            format!(r"list:{d}\sub"),
         ],
     );
     check(
@@ -269,6 +272,12 @@ fn runtime_changes_end_to_end() {
             format!(r"list {d} = base.txt,made\,newdir\,override.txt,sub\"),
             format!(r"apclist {d} = base.txt,made,newdir,override.txt,sub (apc: true)"),
             format!(r"dupdelete {d}\sub\b.txt = ok"),
+            format!(r"list {d}\sub = c.txt"),
+            // A handle duplicated into a child process keeps its virtual
+            // name there, and a delete through it leaves the overlay.
+            format!(r"adopt final = \\?\{d}\sub\c.txt"),
+            r"adopt delete = ok".to_owned(),
+            format!(r"xdup {d}\sub\c.txt = ok"),
             format!(r"list {d}\sub = "),
         ],
         &vfs,
@@ -304,6 +313,7 @@ fn runtime_changes_end_to_end() {
     // overwrite, the game directory is untouched.
     assert!(!mod_a.join("a.txt").exists());
     assert!(!mod_b.join("override.txt").exists());
+    assert!(!mod_b.join("sub").join("c.txt").exists());
     assert!(mod_a.join("override.txt").exists());
     assert!(!mod_a.join("newdir").join("deep.txt").exists());
     assert_eq!(
