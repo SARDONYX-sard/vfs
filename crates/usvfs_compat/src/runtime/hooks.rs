@@ -488,8 +488,27 @@ unsafe fn open_impl(
                     view.clone(),
                     virtual_only,
                 );
-                if virtual_only {
-                    let real = nt_to_dos(&s.target);
+                // Where the opened directory physically is: its source, the
+                // same name below a redirected root handle (relative opens,
+                // e.g. `remove_dir_all` reopening a directory for DELETE), or
+                // the virtual path itself.
+                // SAFETY: `oa` is the caller's valid OBJECT_ATTRIBUTES.
+                let (root, name) =
+                    unsafe { ((*oa).RootDirectory, unicode_units((*oa).ObjectName)) };
+                let real = if virtual_only {
+                    Some(nt_to_dos(&s.target))
+                } else if !root.is_null()
+                    && let Some(t) = rt.files.get(root)
+                {
+                    let mut p = Vec::new();
+                    dir::join_virtual(&t.real_path, name, &mut p);
+                    Some(p)
+                } else if delete_intent {
+                    Some(s.dos.clone())
+                } else {
+                    None
+                };
+                if let Some(real) = real {
                     // SAFETY: the call succeeded and wrote the handle.
                     unsafe { track(rt, handle_out, &s.dos, real, true, delete_intent) };
                 }

@@ -195,7 +195,15 @@ pub fn supported_class(class: u32) -> bool {
 pub unsafe fn query(rt: &Runtime, dir: &DirState, q: &Query) -> NTSTATUS {
     let mut guard = dir.enumeration.lock();
     let first = guard.is_none();
-    if first {
+    // A restart rebuilds the listing: entries may have been created or
+    // deleted since (`remove_dir_all` re-enumerates after deleting).
+    let rebuild = first || q.restart;
+    let old_pattern = if rebuild {
+        guard.take().map(|e| e.pattern)
+    } else {
+        None
+    };
+    if rebuild {
         // SAFETY: `q.handle` is the tracked directory handle the caller is querying.
         let entries = match unsafe { build_entries(rt, dir, q.handle) } {
             Ok(e) => e,
@@ -212,8 +220,13 @@ pub unsafe fn query(rt: &Runtime, dir: &DirState, q: &Query) -> NTSTATUS {
     let en = guard.as_mut().expect("initialised above");
     // SAFETY: caller contract.
     let pat = unsafe { unicode_units(q.pattern) };
-    if first || (q.restart && !pat.is_empty()) {
-        en.pattern = Pattern::new(&fold(pat));
+    if !pat.is_empty() || first {
+        if first || q.restart {
+            en.pattern = Pattern::new(&fold(pat));
+        }
+    } else if let Some(p) = old_pattern {
+        // Restart without a pattern keeps the previous one.
+        en.pattern = p;
     }
     if q.restart {
         en.pos = 0;
