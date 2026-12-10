@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+          cache-key: build-${{ matrix.target }}
+
+      - name: cargo build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p usvfs_compat -p usvfs_proxy
+
+      - name: stage
+        shell: bash
+        run: .github/scripts/stage.sh ${{ matrix.target }} dist
+
+      - name: upload binaries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vfs-${{ matrix.arch }}
+          path: dist/bin/*
+          if-no-files-found: error
+
+      - name: upload pdbs
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vfs-${{ matrix.arch }}-pdb
+          path: dist/pdb/*
+          if-no-files-found: error

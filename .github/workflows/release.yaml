@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags: ["*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+          cache-key: release
+
+      # Both bitnesses are needed side by side: a 64-bit MO2 uses
+      # usvfs_proxy_x86.exe to inject usvfs_x86.dll into 32-bit children and
+      # vice versa.
+      - name: cargo build (x64)
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p usvfs_compat -p usvfs_proxy
+      - name: cargo build (x86)
+        run: cargo build --release --locked --target i686-pc-windows-msvc -p usvfs_compat -p usvfs_proxy
+
+      - name: stage
+        shell: bash
+        run: |
+          .github/scripts/stage.sh x86_64-pc-windows-msvc dist
+          .github/scripts/stage.sh i686-pc-windows-msvc dist
+          cp LICENSE* dist/bin/ 2>/dev/null || true
+
+      - name: package
+        shell: pwsh
+        run: |
+          $name = "vfs-${{ github.ref_name }}"
+          Compress-Archive -Path dist/bin/* -DestinationPath "$name.zip"
+          Compress-Archive -Path dist/pdb/* -DestinationPath "$name-pdb.zip"
+
+      - name: upload artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vfs-${{ github.ref_name }}
+          path: vfs-${{ github.ref_name }}*.zip
+          if-no-files-found: error
+
+      - name: publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" "vfs-$TAG.zip" "vfs-$TAG-pdb.zip" \
+            --title "$TAG" --generate-notes --verify-tag

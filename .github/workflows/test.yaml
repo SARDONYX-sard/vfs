@@ -1,0 +1,56 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Every action (also inside .github/actions/*) must be pinned in actions.lock.
+  # After changing any `uses:`, run `gh actions-lock` and commit the lockfile.
+  actions-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: github/gh-actions-lock@verify/v0.5.1
+
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache-key: test
+      # Includes the end-to-end hook test (tools/vfs_harness/tests/e2e.rs).
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  lint:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          components: clippy,rustfmt
+          targets: i686-pc-windows-msvc
+          cache-key: lint
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy (x64)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: clippy (no default features)
+        run: cargo clippy -p usvfs_compat -p usvfs_proxy --all-targets --no-default-features --locked -- -D warnings
+      # The x86 code paths (PEB offsets, injection stub) are cfg-gated.
+      - name: clippy (x86)
+        run: cargo clippy --workspace --all-targets --all-features --locked --target i686-pc-windows-msvc -- -D warnings
