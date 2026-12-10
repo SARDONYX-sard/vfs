@@ -8,11 +8,12 @@
 #![cfg(windows)]
 
 use std::ffi::{CString, c_char, c_void};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use libloading::{Library, Symbol};
-use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
@@ -168,19 +169,8 @@ impl Usvfs {
         cwd: Option<&Path>,
         timeout: Duration,
     ) -> Result<(u32, Duration), String> {
-        let mut cmd = format!("\"{}\"", exe.display());
-        for a in args {
-            cmd.push(' ');
-            if a.contains(' ') {
-                cmd.push('"');
-                cmd.push_str(a);
-                cmd.push('"');
-            } else {
-                cmd.push_str(a);
-            }
-        }
+        let mut cmd_w = vfs_win::wide(&command_line(exe, args));
         let exe_w = wide(exe);
-        let mut cmd_w = vfs_win::wide(&cmd);
         let cwd_w = cwd.map(wide);
         type CreateProcessHooked = unsafe extern "system" fn(
             *const u16,
@@ -194,14 +184,16 @@ impl Usvfs {
             *const STARTUPINFOW,
             *mut PROCESS_INFORMATION,
         ) -> Bool;
+        // SAFETY: the usvfs ABI signature of this export.
+        let f: Symbol<CreateProcessHooked> = unsafe { self.sym(b"usvfsCreateProcessHooked\0")? };
+        // SAFETY: zeroed POD structs.
+        let (mut si, mut pi): (STARTUPINFOW, PROCESS_INFORMATION) =
+            unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+        si.cb = size_of::<STARTUPINFOW>() as u32;
         let start = Instant::now();
-        // SAFETY: usvfs ABI signature; zeroed POD structs; handles closed below.
-        unsafe {
-            let f: Symbol<CreateProcessHooked> = self.sym(b"usvfsCreateProcessHooked\0")?;
-            let mut si: STARTUPINFOW = std::mem::zeroed();
-            si.cb = size_of::<STARTUPINFOW>() as u32;
-            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-            if f(
+        // SAFETY: usvfs ABI signature; NUL-terminated buffers and out-structs.
+        let ok = unsafe {
+            f(
                 exe_w.as_ptr(),
                 cmd_w.as_mut_ptr(),
                 std::ptr::null(),
@@ -212,25 +204,47 @@ impl Usvfs {
                 cwd_w.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
                 &si,
                 &mut pi,
-            ) == 0
-            {
-                return Err(format!(
-                    "usvfsCreateProcessHooked failed: {}",
-                    vfs_win::Win32Error::last()
-                ));
-            }
-            let ms = timeout.as_millis().min(INFINITE as u128 - 1) as u32;
-            let w = WaitForSingleObject(pi.hProcess, ms);
-            let mut code = 0u32;
-            GetExitCodeProcess(pi.hProcess, &mut code);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            if w != WAIT_OBJECT_0 {
-                return Err("hooked process timed out".into());
-            }
-            Ok((code, start.elapsed()))
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "usvfsCreateProcessHooked failed: {}",
+                vfs_win::Win32Error::last()
+            ));
+        }
+        // SAFETY: fresh handles from the call above, owned by nobody else.
+        let (process, _thread) = unsafe {
+            (
+                OwnedHandle::from_raw_handle(pi.hProcess),
+                OwnedHandle::from_raw_handle(pi.hThread),
+            )
+        };
+        let ms = timeout.as_millis().min(INFINITE as u128 - 1) as u32;
+        // SAFETY: valid process handle (closed on drop).
+        if unsafe { WaitForSingleObject(process.as_raw_handle(), ms) } != WAIT_OBJECT_0 {
+            return Err("hooked process timed out".into());
+        }
+        let mut code = 0u32;
+        // SAFETY: as above.
+        unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
+        Ok((code, start.elapsed()))
+    }
+}
+
+/// `"exe" arg1 "arg with spaces" ...` as `CreateProcess` expects it.
+fn command_line(exe: &Path, args: &[String]) -> String {
+    let mut cmd = format!("\"{}\"", exe.display());
+    for a in args {
+        cmd.push(' ');
+        if a.contains(' ') {
+            cmd.push('"');
+            cmd.push_str(a);
+            cmd.push('"');
+        } else {
+            cmd.push_str(a);
         }
     }
+    cmd
 }
 
 impl Drop for Usvfs {

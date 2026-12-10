@@ -32,7 +32,7 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           cache-key: test
-      # Includes the end-to-end hook test (tools/vfs_harness/tests/e2e.rs).
+      # Includes the end-to-end hook test (tools/vfs_harness/tests/e2e/).
       - name: cargo test
         run: cargo test --workspace --locked
 
