@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - include/usvfs/usvfs.h
+// - src/usvfs_dll/usvfs.cpp
+
 //! Exported usvfs API (`usvfs.h`). Every export catches panics: unwinding
 //! across the C ABI is undefined behaviour.
 //!

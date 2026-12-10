@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - include/usvfs/usvfs.h
+
 //! Drive a usvfs-ABI DLL (the stock `usvfs_x64.dll` or ours) exactly like
 //! MO2 does: create parameters, `usvfsCreateVFS`, link mappings,
 //! `usvfsCreateProcessHooked`, wait.

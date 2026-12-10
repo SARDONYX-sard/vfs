@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - include/usvfs/usvfs.h
+
 //! Drop-in replacement for `usvfs_x64.dll`.
 //!
 //! * [`api`] / [`params`]: the exported usvfs C ABI.

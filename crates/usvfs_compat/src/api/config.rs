@@ -1,3 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - include/usvfs/usvfs.h
+// - src/usvfs_dll/usvfs.cpp
+// - src/usvfs_dll/sharedparameters.cpp
+
 //! Configuration lists stored in the snapshot: blacklisted executables,
 //! skipped file suffixes and directories, force-loaded libraries.
 

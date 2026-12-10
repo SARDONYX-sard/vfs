@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/shared/shmlogger.h
+// - src/shared/shmlogger.cpp
+
 //! Log ring `Local\\vfs_log`: lock-free bounded MPMC queue (Vyukov) that
 //! carries log lines from every hooked process to `usvfsGetLogMessages`.
 //! Only built with the `log` feature.

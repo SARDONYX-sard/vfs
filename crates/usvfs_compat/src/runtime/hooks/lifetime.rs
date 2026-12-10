@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hooks/ntdll.cpp
+
 //! Handle bookkeeping: `NtClose` and `NtDuplicateObject`.
 //!
 //! The tables `Runtime::files` / `Runtime::dirs` map handle *values* to what

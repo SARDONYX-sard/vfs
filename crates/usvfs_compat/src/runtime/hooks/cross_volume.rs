@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hooks/kernel32.cpp
+
 //! Renames whose physical source and destination are on different volumes.
 //!
 //! The kernel can only rename within one volume and fails otherwise with

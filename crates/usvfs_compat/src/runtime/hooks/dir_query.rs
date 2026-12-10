@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hooks/ntdll.cpp
+
 //! Directory listings: `NtQueryDirectoryFile` / `NtQueryDirectoryFileEx`.
 //!
 //! A program lists a directory by opening it (`NtCreateFile`, see `open`) and

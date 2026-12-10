@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hooks/file_information_utils.h
+
 //! Entry layouts of the directory information classes.
 //!
 //! The caller of `NtQueryDirectoryFile` chooses an *information class*, the

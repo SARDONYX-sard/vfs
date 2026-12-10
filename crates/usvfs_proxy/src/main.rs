@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_proxy/main.cpp
+// - src/usvfs_helper/inject.cpp
+
 //! `usvfs_proxy_{x64,x86}.exe` replacement.
 //!
 //! Command line (same as usvfs):

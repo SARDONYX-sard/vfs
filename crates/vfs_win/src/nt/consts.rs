@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/shared/ntdll_declarations.h
+
 //! Status codes, information classes and flag values.
 //!
 //! `NTSTATUS` codes: `0x0...` success, `0x4...` information, `0x8...`

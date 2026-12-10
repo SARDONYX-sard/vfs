@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/tinjectlib/injectlib.cpp
+
 //! Injection into a process that already runs (`usvfsCreateProcessHooked`
 //! with a process handle only, as usvfs supports it).
 //!

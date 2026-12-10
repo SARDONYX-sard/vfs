@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hooks/kernel32.cpp
+
 //! kernelbase detours: child processes and module names.
 //!
 //! * `CreateProcessInternalW`: the function behind every Win32

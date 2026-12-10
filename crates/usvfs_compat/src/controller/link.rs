@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/usvfs.cpp
+
 //! Linking: `usvfsVirtualLinkFile` / `usvfsVirtualLinkDirectoryStatic`.
 //!
 //! A link maps a physical source (a mod's file or directory) to a virtual

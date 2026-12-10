@@ -1,3 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hookmanager.cpp
+// - src/usvfs_dll/hooks/ntdll.h
+// - src/usvfs_dll/hooks/kernel32.h
+
 //! Detours: our replacements for a handful of ntdll / kernelbase functions.
 //!
 //! # Background (for readers new to Windows API hooking)

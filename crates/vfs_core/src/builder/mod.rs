@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/usvfs.cpp
+
 //! Mutable controller-side overlay tree and snapshot serialisation.
 //!
 //! * this file: the tree ([`OverlayBuilder`]) and its queries;

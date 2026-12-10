@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hooks/kernel32.cpp
+// - src/usvfs_dll/hooks/file_information_utils.h
+
 //! Renames and hard links: `NtSetInformationFile` with
 //! `FileRenameInformation(Ex)` / `FileLinkInformation(Ex)`.
 //!

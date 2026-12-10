@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - include/usvfs/logging.h
+// - src/shared/shmlogger.cpp
+
 //! Logging.
 //!
 //! With the `log` feature (default) the crate logs through the [`log`] facade

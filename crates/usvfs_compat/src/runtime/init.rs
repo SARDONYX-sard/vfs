@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/usvfs.cpp
+// - src/usvfs_dll/hookmanager.cpp
+
 //! Process start-up: `InitHooks`, called by the injection stub right after
 //! our DLL was loaded into a new process (see `vfs_win::inject`).
 //!

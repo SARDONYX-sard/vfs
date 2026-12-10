@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/shared/ntdll_declarations.h
+
 //! Function pointer types of the hooked / called exports, and export lookup.
 
 use std::ffi::c_void;

@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - include/usvfs/sharedparameters.h
+// - src/usvfs_dll/sharedparameters.cpp
+
 //! Cross-process shared state.
 //!
 //! * Control block `Local\vfs_<instance>`: generation counter of the current

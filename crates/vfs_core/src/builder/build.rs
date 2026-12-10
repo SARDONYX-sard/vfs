@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hookcontext.cpp
+
 //! Freezing the builder into an immutable snapshot blob (layout in
 //! `crate::format`).
 //!

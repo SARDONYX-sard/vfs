@@ -1,3 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - include/usvfs/usvfsparameters.h
+// - include/usvfs/usvfsparametersprivate.h
+// - src/usvfs_dll/usvfsparameters.cpp
+
 //! `usvfsParameters` and its C accessor functions (`usvfsparameters.h`).
 
 use std::ffi::{c_char, c_int};

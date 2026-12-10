@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/tinjectlib/injectlib.cpp
+
 //! The injected machine-code stub (see the module docs of `inject`).
 //!
 //! It must leave the thread exactly as it found it: every register and the

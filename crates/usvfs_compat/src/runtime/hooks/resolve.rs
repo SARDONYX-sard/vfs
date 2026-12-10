@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hooks/ntdll.cpp
+
 //! Path translation and redirect helpers shared by the detours.
 //!
 //! Three path forms appear here (all UTF-16):

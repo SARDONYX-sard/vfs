@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_helper/inject.cpp
+// - src/usvfs_dll/hooks/kernel32.cpp
+
 //! Spawning / injecting hooked processes (controller and hooked side).
 
 use std::ffi::c_void;

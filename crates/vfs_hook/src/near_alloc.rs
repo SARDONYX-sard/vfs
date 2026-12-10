@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/thooklib/ttrampolinepool.cpp
+
 //! Executable memory near a hooked function.
 //!
 //! The 5-byte `jmp rel32` written over a target can only reach ±2 GiB, and

@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/usvfs.cpp
+
 //! Crash dumps, compatible with usvfs.
 //!
 //! * `usvfsCreateMiniDump` writes a dump of the calling process (MO2 uses it

@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/tinjectlib/injectlib.cpp
+
 //! DLL injection, compatible with the usvfs flow.
 //!
 //! "Injecting" means making another process load our DLL and call its

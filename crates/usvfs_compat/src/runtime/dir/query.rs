@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/hooks/ntdll.cpp
+
 //! Paging through a merged listing: one `NtQueryDirectoryFile` call.
 //!
 //! The caller's buffer receives a chain of entries: each starts on an

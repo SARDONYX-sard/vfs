@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
+// - src/usvfs_dll/usvfs.cpp
+// - src/usvfs_dll/hookcontext.cpp
+
 //! Controller side (the process that calls `usvfsCreateVFS`, i.e. MO2).
 //!
 //! Owns the mutable [`OverlayBuilder`]. Link calls only mutate the builder
