@@ -126,11 +126,25 @@ impl DirTable {
     }
 
     pub fn remove(&self, handle: HANDLE) {
+        let _ = self.take(handle);
+    }
+
+    pub fn take(&self, handle: HANDLE) -> Option<Arc<DirState>> {
         if self.is_empty() {
-            return;
+            return None;
         }
-        if self.map.write().remove(&(handle as usize)).is_some() {
+        let d = self.map.write().remove(&(handle as usize));
+        if d.is_some() {
             self.count.fetch_sub(1, Ordering::Release);
+        }
+        d
+    }
+
+    /// Register a duplicate of a tracked handle: both share the state, like
+    /// both handles share one file object (and its enumeration position).
+    pub fn insert_shared(&self, handle: HANDLE, state: Arc<DirState>) {
+        if self.map.write().insert(handle as usize, state).is_none() {
+            self.count.fetch_add(1, Ordering::Release);
         }
     }
 

@@ -37,6 +37,7 @@ pub struct Originals {
     pub nt_query_information_file: NtQueryInformationFileFn,
     pub nt_set_information_file: NtSetInformationFileFn,
     pub nt_query_object: NtQueryObjectFn,
+    pub nt_duplicate_object: NtDuplicateObjectFn,
     /// Not hooked; used to deliver directory query APCs.
     pub nt_queue_apc_thread: Option<NtQueueApcThreadFn>,
     pub create_process_internal_w: Option<CreateProcessInternalWFn>,
@@ -175,6 +176,15 @@ pub fn install() -> Result<(), String> {
                     nt_query_object as *const c_void,
                 )?,
                 "NtQueryObject",
+            )?,
+            nt_duplicate_object: req(
+                prepare(
+                    &mut hooks,
+                    ntdll,
+                    c"NtDuplicateObject",
+                    nt_duplicate_object as *const c_void,
+                )?,
+                "NtDuplicateObject",
             )?,
             nt_queue_apc_thread: proc_address(ntdll, c"NtQueueApcThread")
                 .map(|f| std::mem::transmute::<*const c_void, NtQueueApcThreadFn>(f)),
@@ -875,6 +885,92 @@ unsafe extern "system" fn nt_close(handle: HANDLE) -> NTSTATUS {
                 Some(())
             },
         );
+    }
+    st
+}
+
+/// Is `process` this process (pseudo handle or a real handle to it)?
+fn is_current_process(process: HANDLE) -> bool {
+    if process as isize == -1 {
+        return true;
+    }
+    // SAFETY: trivial FFI; an invalid handle yields 0.
+    unsafe {
+        windows_sys::Win32::System::Threading::GetProcessId(process)
+            == windows_sys::Win32::System::Threading::GetCurrentProcessId()
+    }
+}
+
+/// Keep tracking duplicated handles: a delete through a duplicate, or a name
+/// query on it, must behave like on the original.
+unsafe extern "system" fn nt_duplicate_object(
+    source_process: HANDLE,
+    source_handle: HANDLE,
+    target_process: HANDLE,
+    target_handle: *mut HANDLE,
+    access: u32,
+    attributes: u32,
+    options: u32,
+) -> NTSTATUS {
+    let orig = originals().nt_duplicate_object;
+    let Some(rt) = super::get() else {
+        // SAFETY: forwarding.
+        return unsafe {
+            orig(
+                source_process,
+                source_handle,
+                target_process,
+                target_handle,
+                access,
+                attributes,
+                options,
+            )
+        };
+    };
+    let close_source = options & DUPLICATE_CLOSE_SOURCE != 0;
+    // Cheap pre-check: only handles we track matter.
+    let tracked = rt.files.get(source_handle);
+    let dir = rt.dirs.get(source_handle);
+    let ours = (tracked.is_some() || dir.is_some()) && is_current_process(source_process);
+    if ours && close_source {
+        // The source handle is closed by this call; forget it first (its
+        // value may be reused right away).
+        rt.files.take(source_handle);
+        rt.dirs.take(source_handle);
+    }
+    // SAFETY: forwarding.
+    let st = unsafe {
+        orig(
+            source_process,
+            source_handle,
+            target_process,
+            target_handle,
+            access,
+            attributes,
+            options,
+        )
+    };
+    if !ours || !nt_success(st) || target_handle.is_null() || !is_current_process(target_process) {
+        return st;
+    }
+    // SAFETY: written by the successful call.
+    let new = unsafe { *target_handle };
+    if let Some(t) = tracked {
+        let delete_intent = if options & DUPLICATE_SAME_ACCESS != 0 {
+            t.delete_intent
+        } else {
+            access & DELETE != 0
+        };
+        rt.files.insert(
+            new,
+            Tracked {
+                delete_intent,
+                ..(*t).clone()
+            },
+        );
+    }
+    if let Some(d) = dir {
+        rt.dirs.insert_shared(new, d);
     }
     st
 }
