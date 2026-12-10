@@ -7,6 +7,17 @@
 //!   exists:<path>          print true/false
 //!   size:<path>            print metadata length
 //!   write:<path>=<text>    create/overwrite a file
+//!   delete:<path>          delete a file
+//!   rmdir:<path>           remove an empty directory
+//!   rmtree:<path>          remove a directory recursively
+//!   mkdir:<path>           create a directory
+//!   rename:<from>=<to>     rename / move
+//!   copy:<from>=<to>       copy a file
+//!   final:<path>           canonical path (GetFinalPathNameByHandleW)
+//!   cd:<dir>               set the current directory
+//!   cwd                    print the current directory
+//!   apclist:<dir>          list through NtQueryDirectoryFile with an APC
+//!   dupdelete:<path>       delete through a DuplicateHandle copy, original closed first
 //!   module                 print GetModuleFileNameW of the probe itself
 //!   bench:<dir>:<iters>    micro benchmark (attributes / open+read / enumerate)
 //! ```
@@ -54,6 +65,29 @@ fn op(spec: &str, out: &mut String) {
                 Err(e) => writeln!(out, "write {path} ! {}", e.kind()).unwrap(),
             }
         }
+        "delete" => report(out, "delete", arg, std::fs::remove_file(arg)),
+        "rmdir" => report(out, "rmdir", arg, std::fs::remove_dir(arg)),
+        "rmtree" => report(out, "rmtree", arg, std::fs::remove_dir_all(arg)),
+        "mkdir" => report(out, "mkdir", arg, std::fs::create_dir(arg)),
+        "rename" => {
+            let (from, to) = arg.split_once('=').unwrap_or((arg, ""));
+            report(out, "rename", from, std::fs::rename(from, to));
+        }
+        "copy" => {
+            let (from, to) = arg.split_once('=').unwrap_or((arg, ""));
+            report(out, "copy", from, std::fs::copy(from, to).map(|_| ()));
+        }
+        "final" => match std::fs::canonicalize(arg) {
+            Ok(p) => writeln!(out, "final {arg} = {}", p.display()).unwrap(),
+            Err(e) => writeln!(out, "final {arg} ! {}", e.kind()).unwrap(),
+        },
+        "cd" => report(out, "cd", arg, std::env::set_current_dir(arg)),
+        "cwd" => match std::env::current_dir() {
+            Ok(p) => writeln!(out, "cwd = {}", p.display()).unwrap(),
+            Err(e) => writeln!(out, "cwd ! {}", e.kind()).unwrap(),
+        },
+        "apclist" => apc_list(arg, out),
+        "dupdelete" => report(out, "dupdelete", arg, dup_delete(arg)),
         "module" => {
             let p = std::env::current_exe()
                 .map(|p| p.display().to_string())
@@ -65,6 +99,170 @@ fn op(spec: &str, out: &mut String) {
             bench(dir, iters.parse().unwrap_or(100), out);
         }
         _ => writeln!(out, "unknown op {spec}").unwrap(),
+    }
+}
+
+/// Enumerate `dir` with `NtQueryDirectoryFile` passing an APC routine, then
+/// run the queued APCs (alertable wait) and report whether they fired.
+fn apc_list(dir: &str, out: &mut String) {
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows_sys::Wdk::Storage::FileSystem::{FileNamesInformation, NtQueryDirectoryFile};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows_sys::Win32::System::Threading::SleepEx;
+
+    static APCS: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" fn on_complete(
+        _: *mut std::ffi::c_void,
+        _: *mut IO_STATUS_BLOCK,
+        _: u32,
+    ) {
+        APCS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(dir).encode_wide().chain([0]).collect();
+    // SAFETY: NUL-terminated path.
+    let h = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        writeln!(out, "apclist {dir} ! open").unwrap();
+        return;
+    }
+    let mut names = Vec::new();
+    let mut buf = vec![0u64; 512];
+    let mut first = 1u8;
+    loop {
+        let mut iosb: IO_STATUS_BLOCK = Default::default();
+        // SAFETY: valid handle, buffer and status block.
+        let st = unsafe {
+            NtQueryDirectoryFile(
+                h,
+                std::ptr::null_mut(),
+                Some(on_complete),
+                std::ptr::null(),
+                &mut iosb,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as u32,
+                FileNamesInformation,
+                0,
+                std::ptr::null(),
+                first,
+            )
+        };
+        first = 0;
+        if st < 0 {
+            break;
+        }
+        let base = buf.as_ptr().cast::<u8>();
+        let mut off = 0usize;
+        loop {
+            // SAFETY: FILE_NAMES_INFORMATION entries written by the call.
+            let (next, len) = unsafe {
+                (
+                    std::ptr::read_unaligned(base.add(off) as *const u32) as usize,
+                    std::ptr::read_unaligned(base.add(off + 8) as *const u32) as usize,
+                )
+            };
+            // SAFETY: as above.
+            let name =
+                unsafe { std::slice::from_raw_parts(base.add(off + 12) as *const u16, len / 2) };
+            let name = String::from_utf16_lossy(name);
+            if name != "." && name != ".." {
+                names.push(name);
+            }
+            if next == 0 {
+                break;
+            }
+            off += next;
+        }
+    }
+    // SAFETY: we own h; SleepEx(0, alertable) runs the queued APCs.
+    unsafe {
+        CloseHandle(h);
+        SleepEx(0, 1);
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    let fired = APCS.load(Ordering::Relaxed) > 0;
+    writeln!(out, "apclist {dir} = {} (apc: {fired})", names.join(",")).unwrap();
+}
+
+/// Open with DELETE access, duplicate the handle, close the original and
+/// delete through the duplicate.
+fn dup_delete(path: &str) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, DELETE, FILE_DISPOSITION_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FileDispositionInfo, OPEN_EXISTING, SetFileInformationByHandle,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(path)
+        .encode_wide()
+        .chain([0])
+        .collect();
+    // SAFETY: NUL-terminated path; handles are closed below.
+    unsafe {
+        let h = CreateFileW(
+            wide.as_ptr(),
+            DELETE,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut dup: HANDLE = std::ptr::null_mut();
+        let ok = DuplicateHandle(
+            GetCurrentProcess(),
+            h,
+            GetCurrentProcess(),
+            &mut dup,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        );
+        let err = std::io::Error::last_os_error();
+        CloseHandle(h);
+        if ok == 0 {
+            return Err(err);
+        }
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+        let ok = SetFileInformationByHandle(
+            dup,
+            FileDispositionInfo,
+            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        );
+        let err = std::io::Error::last_os_error();
+        CloseHandle(dup);
+        if ok == 0 { Err(err) } else { Ok(()) }
+    }
+}
+
+fn report(out: &mut String, name: &str, arg: &str, r: std::io::Result<()>) {
+    match r {
+        Ok(()) => writeln!(out, "{name} {arg} = ok").unwrap(),
+        Err(e) => writeln!(out, "{name} {arg} ! {}", e.kind()).unwrap(),
     }
 }
 
