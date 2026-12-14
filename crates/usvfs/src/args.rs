@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::process::Command;
-use vfs_api::{LINKFLAG_CREATETARGET, LINKFLAG_RECURSIVE, Link};
+use vfs::{LINKFLAG_CREATETARGET, LINKFLAG_RECURSIVE, Link};
 
 pub const USAGE: &str = "Usage: usvfs --data DIR [--mod DIR | --file SOURCE NAME | --overwrite DIR]... -- COMMAND [ARG ...]";
 

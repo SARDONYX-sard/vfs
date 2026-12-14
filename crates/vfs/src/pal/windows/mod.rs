@@ -11,19 +11,20 @@
 //! can be measured against either implementation.
 
 use std::ffi::{CString, c_char, c_void};
+use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use libloading::{Library, Symbol};
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 
 use vfs_api::Link;
 type Bool = i32;
-pub struct Usvfs {
+pub struct Backend {
     lib: Library,
     params: *mut c_void,
 }
@@ -32,16 +33,30 @@ fn wide(p: &Path) -> Vec<u16> {
     vfs_win::wide(&p.to_string_lossy())
 }
 
-impl Usvfs {
+impl crate::Usvfs {
     /// Load the DLL at `path` and create an instance called `instance`.
     ///
     /// # Safety
     /// `path` must be a DLL that implements the usvfs ABI.
-    pub unsafe fn load(path: &Path, instance: &str, log_level: u8) -> Result<Usvfs, String> {
+    pub unsafe fn load(path: &Path, instance: &str, log_level: u8) -> io::Result<Self> {
+        // SAFETY: caller contract.
+        unsafe { Backend::load(path, instance, log_level) }
+            .map(Self)
+            .map_err(io::Error::other)
+    }
+
+    /// Drain pending Windows controller log lines.
+    pub fn logs(&self) -> Vec<String> {
+        self.0.logs()
+    }
+}
+
+impl Backend {
+    unsafe fn load(path: &Path, instance: &str, log_level: u8) -> Result<Backend, String> {
         // SAFETY: caller contract.
         let lib =
             unsafe { Library::new(path) }.map_err(|e| format!("{}: {e:?}", path.display()))?;
-        let mut u = Usvfs {
+        let mut u = Backend {
             lib,
             params: std::ptr::null_mut(),
         };
@@ -73,7 +88,7 @@ impl Usvfs {
         unsafe { self.lib.get(name) }.map_err(|e| format!("{}: {e}", String::from_utf8_lossy(name)))
     }
 
-    pub fn link(&self, l: &Link) -> Result<(), String> {
+    pub(crate) fn link(&mut self, l: &Link) -> io::Result<()> {
         let (f, s, d, flags) = match l {
             Link::Dir {
                 source,
@@ -95,12 +110,12 @@ impl Usvfs {
         // SAFETY: usvfs ABI signature, NUL-terminated strings.
         unsafe {
             let func: Symbol<unsafe extern "system" fn(*const u16, *const u16, u32) -> Bool> =
-                self.sym(f)?;
+                self.sym(f).map_err(io::Error::other)?;
             if func(sw.as_ptr(), dw.as_ptr(), flags) == 0 {
-                return Err(format!(
+                return Err(io::Error::other(format!(
                     "link {l:?} failed: {}",
                     vfs_win::Win32Error::last()
-                ));
+                )));
             }
         }
         Ok(())
@@ -144,14 +159,13 @@ impl Usvfs {
         out
     }
 
-    /// `usvfsCreateProcessHooked` + wait. Returns (exit code, wall time).
-    pub fn run_hooked(
+    pub(crate) fn run_hooked(
         &self,
         exe: &Path,
         args: &[String],
         cwd: Option<&Path>,
         timeout: Duration,
-    ) -> Result<(u32, Duration), String> {
+    ) -> io::Result<u32> {
         let mut cmd_w = vfs_win::wide(&command_line(exe, args));
         let exe_w = wide(exe);
         let cwd_w = cwd.map(wide);
@@ -168,12 +182,12 @@ impl Usvfs {
             *mut PROCESS_INFORMATION,
         ) -> Bool;
         // SAFETY: the usvfs ABI signature of this export.
-        let f: Symbol<CreateProcessHooked> = unsafe { self.sym(b"usvfsCreateProcessHooked\0")? };
+        let f: Symbol<CreateProcessHooked> =
+            unsafe { self.sym(b"usvfsCreateProcessHooked\0") }.map_err(io::Error::other)?;
         // SAFETY: zeroed POD structs.
         let (mut si, mut pi): (STARTUPINFOW, PROCESS_INFORMATION) =
             unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
         si.cb = size_of::<STARTUPINFOW>() as u32;
-        let start = Instant::now();
         // SAFETY: usvfs ABI signature; NUL-terminated buffers and out-structs.
         let ok = unsafe {
             f(
@@ -190,10 +204,10 @@ impl Usvfs {
             )
         };
         if ok == 0 {
-            return Err(format!(
+            return Err(io::Error::other(format!(
                 "usvfsCreateProcessHooked failed: {}",
                 vfs_win::Win32Error::last()
-            ));
+            )));
         }
         // SAFETY: fresh handles from the call above, owned by nobody else.
         let (process, _thread) = unsafe {
@@ -204,13 +218,17 @@ impl Usvfs {
         };
         let ms = timeout.as_millis().min(INFINITE as u128 - 1) as u32;
         // SAFETY: valid process handle (closed on drop).
-        if unsafe { WaitForSingleObject(process.as_raw_handle(), ms) } != WAIT_OBJECT_0 {
-            return Err("hooked process timed out".into());
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), ms) } {
+            WAIT_OBJECT_0 => (),
+            WAIT_TIMEOUT => return Err(io::ErrorKind::TimedOut.into()),
+            _ => return Err(io::Error::last_os_error()),
         }
         let mut code = 0u32;
         // SAFETY: as above.
-        unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) };
-        Ok((code, start.elapsed()))
+        if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(code)
     }
 }
 
@@ -230,7 +248,7 @@ fn command_line(exe: &Path, args: &[String]) -> String {
     cmd
 }
 
-impl Drop for Usvfs {
+impl Drop for Backend {
     fn drop(&mut self) {
         // SAFETY: usvfs ABI signatures; params came from usvfsCreateParameters.
         unsafe {

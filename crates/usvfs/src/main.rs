@@ -13,7 +13,7 @@ fn launch() -> Result<u8, String> {
         return Ok(0);
     }
     let (links, cmd) = args::parse(args)?;
-    let mut vfs = vfs_linux::Usvfs::new();
+    let mut vfs = vfs::Usvfs::new();
     for link in links {
         vfs.link(&link).map_err(|e| format!("{link:?}: {e}"))?;
     }

@@ -30,8 +30,9 @@ target/dist/usvfs --data "$HOME/game/Data" \
   remain accessible. Use a foreground
   command that waits for its children. Temporary layers are cleaned up when
   that command exits. A failed mount aborts launch.
-* Rust callers can use `vfs_linux::{Usvfs, Link}` from
-  `crates/vfs_linux` and pass a `std::process::Command` to `Usvfs::run`.
+* Rust callers import `vfs::{Usvfs, Link}` and create a session with
+  `Usvfs::new()`. Use `link`, `dump` and `run_hooked` for portable code.
+  Linux also accepts a native `std::process::Command` through `Usvfs::run`.
 
 ## Cross-compilation
 
@@ -66,7 +67,7 @@ each Linux executable goes into `target/dist/<triple>/usvfs`.
 ## Implementation
 
 The CLI in `crates/usvfs` parses paths as native OS strings. The Linux
-backend in `crates/vfs_linux` validates links and stages sparse layers in
+backend in [pal/linux](../../crates/vfs/src/pal/linux/) validates links and stages sparse layers in
 `layers.rs`. Before spawning, it allocates mount arguments and temporary
 directories in the parent. In `mount.rs` the child enters private user and
 mount namespaces, maps the caller's UID and GID and mounts each tree before

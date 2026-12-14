@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 use std::time::Duration;
-use vfs_linux::*;
+use vfs::*;
 
 const PROXY: &str = env!("CARGO_BIN_EXE_usvfs");
 
@@ -23,10 +23,16 @@ fn virtual_working_directory_and_failed_setup() {
         flags: LINKFLAG_RECURSIVE,
     })
     .unwrap();
-    let mut cmd = Command::new("test");
-    cmd.current_dir(data.join("only-in-mod"))
-        .args(["-f", "file"]);
-    assert!(vfs.run(cmd, None).unwrap().success());
+    assert!(vfs.dump().contains("source"));
+    let (code, _) = vfs
+        .run_hooked(
+            std::path::Path::new("test"),
+            &["-f".into(), "file".into()],
+            Some(&data.join("only-in-mod")),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(code, 0);
 
     fs::rename(source, root.join("missing")).unwrap();
     let mut cmd = Command::new("touch");

@@ -21,7 +21,7 @@ fn remove_dir_all_end_to_end() {
     std::fs::create_dir_all(&overwrite).unwrap();
 
     // SAFETY: our own usvfs-compatible DLL.
-    let vfs = unsafe { Usvfs::load(&dll, "vfs_e2e_rmtree", 0) }.unwrap();
+    let mut vfs = unsafe { Usvfs::load(&dll, "vfs_e2e_rmtree", 0) }.unwrap();
     for (src, flags) in [
         (&mod_a, LINKFLAG_RECURSIVE),
         (&mod_b, LINKFLAG_RECURSIVE),

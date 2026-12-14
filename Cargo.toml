@@ -10,7 +10,7 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 vfs_api = { path = "crates/vfs_api" }
-vfs_linux = { path = "crates/vfs_linux" }
+vfs = { path = "crates/vfs" }
 vfs_path = { path = "crates/vfs_path" }
 vfs_core = { path = "crates/vfs_core" }
 vfs_hook = { path = "crates/vfs_hook" }

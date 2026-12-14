@@ -43,6 +43,7 @@ lookup does not grow with the number of mods.
 | `usvfs_compat` | The usvfs-compatible DLL (`usvfs_x64.dll` / `usvfs_x86.dll`): exported API, controller, shared state, hooks.                              |
 | `usvfs_proxy`  | `usvfs_proxy_x64.exe` / `usvfs_proxy_x86.exe`: injects into a process of the other bitness.                                               |
 | `vfs_api`      | Shared link flags and target definitions, including DLL and proxy names. |
+| `vfs`          | Public process controller. Its private `pal/windows` implementation drives the usvfs DLL through the C ABI. |
 | `vfs_probe`, `vfs_harness` | Test client, end-to-end tests and `vfs_bench`. |
 
 ## 3. Paths

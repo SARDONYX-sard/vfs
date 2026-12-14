@@ -16,10 +16,11 @@ All packages live under [crates/](crates/).
 
 | Area | Packages |
 | --- | --- |
+| [Cross-platform controller](crates/vfs/src/session.rs) and [platform implementations](crates/vfs/src/pal/) | `vfs` |
 | Link requests, flags, CPU and OS definitions | `vfs_api` |
 | Snapshots and UTF-16 path handling | `vfs_core`, `vfs_path` |
 | Windows DLL, cross-bitness proxy and hooks | `usvfs_compat`, `usvfs_proxy`, `vfs_win`, `vfs_hook` |
-| Native launcher and Linux backend | `usvfs`, `vfs_linux` |
+| Native launcher | `usvfs` |
 | Tests, benchmarks and builds | `vfs_probe`, `vfs_harness`, `xtask` |
 
 Licensed under [GPL-3.0-or-later](LICENSE).

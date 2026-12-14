@@ -1,5 +1,5 @@
 //! Validate and stage links before creating a mount namespace.
-use crate::invalid;
+use super::invalid;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -8,22 +8,18 @@ use tempfile::TempDir;
 use vfs_api::{LINKFLAG_CREATETARGET, LINKFLAG_FAILIFEXISTS, LINKFLAG_RECURSIVE, Link};
 
 #[derive(Default, Debug)]
-pub(crate) struct Layers {
+pub(super) struct Layers {
     pub lower: Vec<PathBuf>,
     pub upper: Option<PathBuf>,
 }
 
 #[derive(Default)]
-pub struct Usvfs {
-    pub(crate) roots: BTreeMap<PathBuf, Layers>,
+pub struct Backend {
+    pub(super) roots: BTreeMap<PathBuf, Layers>,
     staged: Vec<TempDir>,
 }
 
-impl Usvfs {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
+impl Backend {
     /// Recursive directory links are live. Individual files and shallow
     /// links are snapshotted into a private sparse layer at link time.
     pub fn link(&mut self, link: &Link) -> io::Result<()> {

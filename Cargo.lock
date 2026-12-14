@@ -329,8 +329,7 @@ name = "usvfs"
 version = "0.1.0"
 dependencies = [
  "tempfile",
- "vfs_api",
- "vfs_linux",
+ "vfs",
 ]
 
 [[package]]
@@ -362,6 +361,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vfs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libloading",
+ "linux-raw-sys",
+ "tempfile",
+ "vfs_api",
+ "vfs_win",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "vfs_api"
 version = "0.1.0"
 
@@ -382,10 +394,7 @@ dependencies = [
  "libloading",
  "serde_json",
  "tempfile",
- "vfs_api",
- "vfs_linux",
- "vfs_win",
- "windows-sys 0.101.0",
+ "vfs",
 ]
 
 [[package]]
@@ -396,16 +405,6 @@ dependencies = [
  "parking_lot",
  "thiserror",
  "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "vfs_linux"
-version = "0.1.0"
-dependencies = [
- "libc",
- "linux-raw-sys",
- "tempfile",
- "vfs_api",
 ]
 
 [[package]]

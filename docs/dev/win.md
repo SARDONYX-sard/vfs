@@ -10,6 +10,14 @@ no allocations, and no per-mod cost.
 
 How it works: [Windows architecture](../architecture.md).
 
+## Rust controller
+
+The [Windows implementation](../../crates/vfs/src/pal/windows/) loads a
+trusted usvfs DLL through `unsafe { vfs::Usvfs::load(path, instance, level) }`.
+Use a mutable session to add mappings. Both Windows and Linux expose
+`link`, `dump` and `run_hooked`. Windows additionally exposes `logs` to
+drain the DLL's log ring.
+
 ## Benchmark
 
 50 mods × 200 files, release build, per operation:
