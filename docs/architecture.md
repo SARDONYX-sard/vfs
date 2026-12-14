@@ -32,19 +32,32 @@ snapshot (section 5.1).
 There are no locks and no allocations on the hot path, and the cost of a
 lookup does not grow with the number of mods.
 
-## 2. Crates
+## 2. Module boundaries
 
-| crate          | role                                                                                                                                      |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `vfs_path`     | UTF-16 path primitives: DOS/NT normalization, case folding (`fold_unit`, BMP upcase table), `PathHasher`, wildcard matching (`*?<>"`).    |
-| `vfs_core`     | The overlay tree: `OverlayBuilder` (mutable, controller side) and `Snapshot` (read-only view over the serialized format). OS independent. |
-| `vfs_hook`     | Inline hooking for x86/x64: 5-byte `jmp` + relocated prologue (iced-x86).                                                                 |
-| `vfs_win`      | Thin, sound Windows wrappers: NT strings/attributes with lifetimes, shared memory mappings, process helpers, code injection.              |
-| `usvfs_compat` | The usvfs-compatible DLL (`usvfs_x64.dll` / `usvfs_x86.dll`): exported API, controller, shared state, hooks.                              |
-| `usvfs_proxy`  | `usvfs_proxy_x64.exe` / `usvfs_proxy_x86.exe`: injects into a process of the other bitness.                                               |
-| `vfs_api`      | Shared link flags and target definitions, including DLL and proxy names. |
-| `vfs`          | Public process controller. Its private `pal/windows` implementation drives the usvfs DLL through the C ABI. |
-| `vfs_probe`, `vfs_harness` | Test client, end-to-end tests and `vfs_bench`. |
+The [`vfs` library](../crates/vfs/src/) provides one controller API.
+`session.rs` applies links in order, builds commands and reports the exit
+code and elapsed time. `link.rs` validates borrowed paths before dispatch.
+The private [platform abstraction layer](../crates/vfs/src/pal/) selects
+the backend at compile time.
+
+| Module | Responsibility |
+| --- | --- |
+| `arch`, `os`, `target` | CPU family, OS identity, platform extensions and Rust target selection |
+| `overlay` | Mutable overlay tree, snapshot format and zero-copy lookup |
+| `os::windows::path` | Portable UTF-16 path operations used by snapshot readers and writers |
+| `pal/windows/client` | Drive a trusted DLL through its C ABI |
+| `pal/windows/compat` | DLL exports, controller, snapshot publication and hooked runtime |
+| `pal/windows/sys` | Win32 and NT calls, shared memory, file queries and process operations |
+| `pal/windows/arch` | x86 and x86-64 register access, PEB layout and machine code |
+| `pal/windows/hook` | Inline hooks, instruction relocation and trampoline allocation |
+| `pal/windows/proxy` | Cross-bitness process helper |
+| `pal/linux` | [OverlayFS layer preparation and mount namespaces](dev/linux.md) |
+
+`usvfs_compat` and `usvfs_proxy` select the `windows-runtime` feature
+and expose the DLL and executable entry points. A Rust client can load
+an existing DLL without compiling the injected runtime. The snapshot
+format uses Windows path semantics and can be tested on any supported
+host. Linux delegates the merged view to the kernel.
 
 ## 3. Paths
 
@@ -89,7 +102,7 @@ allocates nothing.
 there were no changes for 50 ms (MO2 issues thousands of link calls in a row)
 and then builds and publishes one snapshot.
 
-### 4.2 Snapshot format (`vfs_core::format`)
+### 4.2 Snapshot format (`vfs::overlay::format`)
 
 One contiguous blob:
 
@@ -209,7 +222,7 @@ all four binaries.
 
 ## 7. Hooks
 
-Installed with `vfs_hook::InlineHook` into `ntdll.dll` and `kernelbase.dll`:
+Installed with `pal::windows::hook::InlineHook` into `ntdll.dll` and `kernelbase.dll`:
 
 | function                                                                         | what the detour does                                                                                        |
 | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |

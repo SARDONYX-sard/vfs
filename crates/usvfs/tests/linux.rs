@@ -3,6 +3,7 @@
 use std::fs;
 use std::process::Command;
 use std::time::Duration;
+use vfs::os::linux::UsvfsExt;
 use vfs::*;
 
 const PROXY: &str = env!("CARGO_BIN_EXE_usvfs");

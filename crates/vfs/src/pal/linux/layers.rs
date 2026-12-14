@@ -1,11 +1,12 @@
 //! Validate and stage links before creating a mount namespace.
 use super::invalid;
+use crate::link::Mapping;
+use crate::{LINKFLAG_CREATETARGET, LINKFLAG_FAILIFEXISTS, LINKFLAG_RECURSIVE, LinkKind};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use vfs_api::{LINKFLAG_CREATETARGET, LINKFLAG_FAILIFEXISTS, LINKFLAG_RECURSIVE, Link};
 
 #[derive(Default, Debug)]
 pub(super) struct Layers {
@@ -22,13 +23,15 @@ pub struct Backend {
 impl Backend {
     /// Recursive directory links are live. Individual files and shallow
     /// links are snapshotted into a private sparse layer at link time.
-    pub fn link(&mut self, link: &Link) -> io::Result<()> {
-        let (source, root, flags, name) = match link {
-            Link::Dir {
-                source,
-                destination,
-                flags,
-            } => {
+    pub(crate) fn link(&mut self, link: Mapping<'_>) -> io::Result<()> {
+        let Mapping {
+            source,
+            destination,
+            flags,
+            kind,
+        } = link;
+        let (root, name) = match kind {
+            LinkKind::Directory => {
                 if !source.is_dir() {
                     return Err(invalid("expected a directory source"));
                 }
@@ -37,13 +40,9 @@ impl Backend {
                 {
                     return Err(invalid("unsupported directory link flags"));
                 }
-                (source, destination.canonicalize()?, *flags, None)
+                (destination.canonicalize()?, None)
             }
-            Link::File {
-                source,
-                destination,
-                flags,
-            } => {
+            LinkKind::File => {
                 if !source.is_file() {
                     return Err(invalid("expected a file source"));
                 }
@@ -57,10 +56,9 @@ impl Backend {
                     .parent()
                     .ok_or_else(|| invalid("missing parent"))?
                     .canonicalize()?;
-                (source, root, *flags, Some(name))
+                (root, Some(name))
             }
         };
-
         let source = source.canonicalize()?;
         let writable = flags & LINKFLAG_CREATETARGET != 0;
         self.validate_paths(&source, &root, writable)?;

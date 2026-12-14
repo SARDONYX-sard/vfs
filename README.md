@@ -3,24 +3,29 @@
 A Rust implementation of [usvfs](https://github.com/ModOrganizer2/usvfs)
 for mod overlays. It provides a drop-in DLL and proxy for Mod Organizer 2
 on Windows and a native OverlayFS launcher on Linux.
+Only the Windows build exports the usvfs C ABI. The Linux build ships
+the `usvfs` executable and exposes a Rust API for native callers.
 
 | Platform | Build, install and test |
 | --- | --- |
 | Windows x86 and x86-64 | [Windows guide](docs/dev/win.md) · [DLL architecture](docs/architecture.md) |
 | Linux x86, x86-64, ARMv7 and AArch64 | [Linux and WSL 2 guide](docs/dev/linux.md) |
-| macOS x86-64 and AArch64 | CI builds portable crates only. The runtime is planned. |
+| macOS x86-64 and AArch64 | CI builds the portable parts of `vfs`. The runtime is planned. |
 
 ## Workspace
 
-All packages live under [crates/](crates/).
+The [`vfs` library](crates/vfs/src/) owns the implementation. Applications
+use `vfs::Usvfs` for mappings and process launches. The public `arch` and
+`os` modules describe the target and expose platform extensions.
 
-| Area | Packages |
+| Module | Responsibility |
 | --- | --- |
-| [Cross-platform controller](crates/vfs/src/session.rs) and [platform implementations](crates/vfs/src/pal/) | `vfs` |
-| Link requests, flags, CPU and OS definitions | `vfs_api` |
-| Snapshots and UTF-16 path handling | `vfs_core`, `vfs_path` |
-| Windows DLL, cross-bitness proxy and hooks | `usvfs_compat`, `usvfs_proxy`, `vfs_win`, `vfs_hook` |
-| Native launcher | `usvfs` |
-| Tests, benchmarks and builds | `vfs_probe`, `vfs_harness`, `xtask` |
+| [session](crates/vfs/src/session.rs) and [link](crates/vfs/src/link.rs) | Shared controller operations and link validation |
+| [overlay](crates/vfs/src/overlay/) | Snapshot builder, format and lookups |
+| [pal/linux](crates/vfs/src/pal/linux/) | OverlayFS layers and process namespaces |
+| [pal/windows](crates/vfs/src/pal/windows/) | Windows client, DLL runtime, hooks and proxy |
+
+The remaining [packages](crates/) provide executable and DLL entry points,
+tests, benchmarks and build automation.
 
 Licensed under [GPL-3.0-or-later](LICENSE).

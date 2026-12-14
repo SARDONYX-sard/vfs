@@ -9,13 +9,7 @@ rust-version = "1.100"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-vfs_api = { path = "crates/vfs_api" }
 vfs = { path = "crates/vfs" }
-vfs_path = { path = "crates/vfs_path" }
-vfs_core = { path = "crates/vfs_core" }
-vfs_hook = { path = "crates/vfs_hook" }
-vfs_win = { path = "crates/vfs_win" }
-usvfs_compat = { path = "crates/usvfs_compat" }
 
 arc-swap = "1.9.5"
 bitflags = "2.13.2"

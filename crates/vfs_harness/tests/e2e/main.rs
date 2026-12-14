@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use vfs::os::windows::UsvfsExt;
 use vfs_harness::Usvfs;
 
 fn target_dir() -> PathBuf {

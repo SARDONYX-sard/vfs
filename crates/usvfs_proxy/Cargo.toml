@@ -10,16 +10,12 @@ license.workspace = true
 name = "usvfs_proxy_x64"
 path = "src/main.rs"
 
+[target.'cfg(windows)'.dependencies]
+vfs = { workspace = true, features = ["windows-runtime"] }
+
 [features]
 default = ["log"]
-log = ["usvfs_compat/log"]
-
-[target.'cfg(windows)'.dependencies]
-usvfs_compat = { workspace = true, default-features = false }
-vfs_win.workspace = true
-vfs_path.workspace = true
-vfs_core.workspace = true
-windows-sys.workspace = true
+log = ["vfs/log"]
 
 [lints]
 workspace = true

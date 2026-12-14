@@ -12,6 +12,7 @@ How it works: [Windows architecture](../architecture.md).
 
 ## Rust controller
 
+Import `vfs::os::windows::UsvfsExt` for Windows operations.
 The [Windows implementation](../../crates/vfs/src/pal/windows/) loads a
 trusted usvfs DLL through `unsafe { vfs::Usvfs::load(path, instance, level) }`.
 Use a mutable session to add mappings. Both Windows and Linux expose

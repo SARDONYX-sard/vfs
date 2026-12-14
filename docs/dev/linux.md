@@ -3,7 +3,8 @@
 The native Linux launcher gives a command and its children a merged view of
 existing directories using OverlayFS in a private mount namespace. It runs
 as your user. The Windows DLL ABI and injection into running processes are
-Windows-only.
+Windows-only. The Linux distribution contains the `usvfs` executable.
+It does not provide usvfs ABI shared libraries or cross-bitness proxies.
 
 Use Rust stable, a kernel with OverlayFS `lowerdir+`
 support (Linux 6.8+), and unprivileged user and mount namespaces. In WSL,
@@ -30,7 +31,7 @@ target/dist/usvfs --data "$HOME/game/Data" \
   remain accessible. Use a foreground
   command that waits for its children. Temporary layers are cleaned up when
   that command exits. A failed mount aborts launch.
-* Rust callers import `vfs::{Usvfs, Link}` and create a session with
+* Rust callers import `vfs::{Usvfs, Link, os::linux::UsvfsExt}` and create a session with
   `Usvfs::new()`. Use `link`, `dump` and `run_hooked` for portable code.
   Linux also accepts a native `std::process::Command` through `Usvfs::run`.
 

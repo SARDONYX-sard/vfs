@@ -336,55 +336,33 @@ dependencies = [
 name = "usvfs_compat"
 version = "0.1.0"
 dependencies = [
- "arc-swap",
- "log",
- "parking_lot",
- "rustc-hash",
- "tempfile",
- "vfs_api",
- "vfs_core",
- "vfs_hook",
- "vfs_path",
- "vfs_win",
- "windows-sys 0.101.0",
+ "vfs",
 ]
 
 [[package]]
 name = "usvfs_proxy"
 version = "0.1.0"
 dependencies = [
- "usvfs_compat",
- "vfs_core",
- "vfs_path",
- "vfs_win",
- "windows-sys 0.101.0",
+ "vfs",
 ]
 
 [[package]]
 name = "vfs"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
+ "bitflags",
+ "bytemuck",
+ "iced-x86",
  "libc",
  "libloading",
  "linux-raw-sys",
+ "log",
+ "parking_lot",
+ "rustc-hash",
  "tempfile",
- "vfs_api",
- "vfs_win",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "vfs_api"
-version = "0.1.0"
-
-[[package]]
-name = "vfs_core"
-version = "0.1.0"
-dependencies = [
- "bitflags",
- "bytemuck",
  "thiserror",
- "vfs_path",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -398,34 +376,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "vfs_hook"
-version = "0.1.0"
-dependencies = [
- "iced-x86",
- "parking_lot",
- "thiserror",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "vfs_path"
-version = "0.1.0"
-
-[[package]]
 name = "vfs_probe"
 version = "0.1.0"
 dependencies = [
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "vfs_win"
-version = "0.1.0"
-dependencies = [
- "iced-x86",
- "thiserror",
- "vfs_core",
- "vfs_path",
  "windows-sys 0.101.0",
 ]
 
@@ -464,7 +417,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "serde_json",
- "vfs_api",
+ "vfs",
 ]
 
 [[package]]

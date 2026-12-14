@@ -13,19 +13,6 @@ use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-impl crate::Usvfs {
-    /// Create an empty Linux overlay.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Launch a native command, preserving OS strings and command settings.
-    /// The timeout applies to the immediate child.
-    pub fn run(&self, cmd: Command, timeout: Option<Duration>) -> io::Result<ExitStatus> {
-        self.0.run(cmd, timeout)
-    }
-}
-
 struct WorkDir(TempDir);
 
 impl Drop for WorkDir {
@@ -57,25 +44,13 @@ fn path(p: &Path) -> io::Result<CString> {
 }
 
 impl Backend {
-    pub(crate) fn run_hooked(
-        &self,
-        exe: &Path,
-        args: &[String],
-        cwd: Option<&Path>,
-        timeout: Duration,
-    ) -> io::Result<u32> {
-        let mut cmd = Command::new(exe);
-        cmd.args(args);
-        if let Some(p) = cwd {
-            cmd.current_dir(p);
-        }
-        let status = self.run(cmd, Some(timeout))?;
-        Ok(status.code().unwrap_or(1) as u32)
-    }
-
     /// Run a command in a private mount namespace. The timeout applies to
     /// the immediate process, matching Command::kill's scope.
-    fn run(&self, mut cmd: Command, timeout: Option<Duration>) -> io::Result<ExitStatus> {
+    pub(crate) fn run(
+        &self,
+        mut cmd: Command,
+        timeout: Option<Duration>,
+    ) -> io::Result<ExitStatus> {
         let mut scratch = Vec::new();
         let mut work_dirs = Vec::new();
         let mut mounts = Vec::new();

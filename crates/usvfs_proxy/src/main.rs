@@ -1,10 +1,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
-mod windows;
-#[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    windows::main()
+    vfs::os::windows::proxy_main()
 }
 
 #[cfg(not(windows))]

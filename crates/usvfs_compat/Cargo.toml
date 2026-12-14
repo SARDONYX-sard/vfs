@@ -12,25 +12,11 @@ name = "usvfs_x64"
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(windows)'.dependencies]
-vfs_api.workspace = true
-vfs_core.workspace = true
-vfs_path.workspace = true
-vfs_hook.workspace = true
-vfs_win.workspace = true
-arc-swap.workspace = true
-parking_lot.workspace = true
-rustc-hash.workspace = true
-windows-sys.workspace = true
-log = { workspace = true, optional = true }
+vfs = { workspace = true, features = ["windows-runtime"] }
 
 [features]
 default = ["log"]
-# Log through the `log` crate into the shared ring read by usvfsGetLogMessages.
-# Disable for a build where every log statement compiles to nothing.
-log = ["dep:log"]
-
-[dev-dependencies]
-tempfile.workspace = true
+log = ["vfs/log"]
 
 [lints]
 workspace = true

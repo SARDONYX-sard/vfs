@@ -82,7 +82,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macOS portable crates (${{ matrix.target }})
+    name: macOS portable library (${{ matrix.target }})
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -96,7 +96,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
           cache-key: build-${{ matrix.target }}
-      - name: Build portable crates
-        run: cargo build --release --locked --target ${{ matrix.target }} -p vfs_api -p vfs_core -p vfs_path
+      - name: Build portable library
+        run: cargo build --release --locked --target ${{ matrix.target }} -p vfs
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked --target ${{ matrix.target }}

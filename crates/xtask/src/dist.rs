@@ -2,7 +2,8 @@
 use crate::{Result, cargo, run, usage};
 use std::path::{Path, PathBuf};
 
-use vfs_api::target::{Os, Target, WindowsBinaries};
+use vfs::os::windows::WindowsBinaries;
+use vfs::target::{Os, Target};
 
 enum Distribution {
     Windows(WindowsBinaries),
@@ -13,8 +14,7 @@ impl Distribution {
     fn for_target(target: Target) -> Result<Self> {
         match target.os {
             Os::Linux => Ok(Self::Linux),
-            Os::Windows => target
-                .windows_binaries()
+            Os::Windows => WindowsBinaries::for_cpu(target.cpu)
                 .map(Self::Windows)
                 .ok_or_else(|| format!("unsupported Windows CPU {:?}", target.cpu)),
             Os::MacOs => Err("the macOS backend is not implemented".to_owned()),
