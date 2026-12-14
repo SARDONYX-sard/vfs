@@ -1,5 +1,7 @@
 //! Linux OverlayFS launcher. Each run owns a private mount namespace.
 
+#[cfg(feature = "linux-abi")]
+pub(crate) mod compat;
 mod layers;
 mod mount;
 
@@ -43,14 +45,36 @@ fn path(p: &Path) -> io::Result<CString> {
     Ok(CString::new(p.as_os_str().as_bytes())?)
 }
 
+struct Running {
+    child: std::process::Child,
+    _work: Vec<WorkDir>,
+    _scratch: Vec<TempDir>,
+}
+
 impl Backend {
     /// Run a command in a private mount namespace. The timeout applies to
     /// the immediate process, matching Command::kill's scope.
-    pub(crate) fn run(
-        &self,
-        mut cmd: Command,
-        timeout: Option<Duration>,
-    ) -> io::Result<ExitStatus> {
+    pub(crate) fn run(&self, cmd: Command, timeout: Option<Duration>) -> io::Result<ExitStatus> {
+        let mut running = self.spawn(cmd)?;
+        let child = &mut running.child;
+        let Some(limit) = timeout else {
+            return child.wait();
+        };
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if start.elapsed() >= limit {
+                child.kill()?;
+                child.wait()?;
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn spawn(&self, mut cmd: Command) -> io::Result<Running> {
         let mut scratch = Vec::new();
         let mut work_dirs = Vec::new();
         let mut mounts = Vec::new();
@@ -91,21 +115,11 @@ impl Backend {
             cmd.current_dir("/");
             mount::configure(&mut cmd, mounts, path(&cwd)?);
         }
-        let Some(limit) = timeout else {
-            return cmd.status();
-        };
-        let mut child = cmd.spawn()?;
-        let start = Instant::now();
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status);
-            }
-            if start.elapsed() >= limit {
-                child.kill()?;
-                child.wait()?;
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+
+        Ok(Running {
+            child: cmd.spawn()?,
+            _work: work_dirs,
+            _scratch: scratch,
+        })
     }
 }

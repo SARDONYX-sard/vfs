@@ -11,6 +11,10 @@ pub const LINKFLAG_FAILIFSKIPPED: u32 = 0x10;
 /// A physical source and its destination in the process's virtual tree.
 /// Backends validate flags before creating the mapping.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    all(target_os = "linux", feature = "linux-abi"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Link {
     Dir {
         source: PathBuf,

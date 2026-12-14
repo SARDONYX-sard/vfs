@@ -10,7 +10,7 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
-use super::guard;
+use crate::abi::guard;
 use crate::pal::windows::compat::controller;
 #[cfg(feature = "log")]
 use crate::pal::windows::compat::log;
@@ -100,10 +100,4 @@ pub unsafe extern "system" fn usvfsCreateMiniDump(
         unsafe { crate::pal::windows::compat::crash::write_dump(ptrs.cast(), t, dir) }
     });
     r.unwrap_or(crate::pal::windows::compat::crash::code::PANIC)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn usvfsVersionString() -> *const c_char {
-    // Report the usvfs version we are ABI compatible with.
-    c"0.5.7.2".as_ptr()
 }

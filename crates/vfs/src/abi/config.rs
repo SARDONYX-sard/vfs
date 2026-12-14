@@ -8,8 +8,8 @@
 //! Configuration lists stored in the snapshot: blacklisted executables,
 //! skipped file suffixes and directories, force-loaded libraries.
 
+use super::controller;
 use super::{guard, ws};
-use crate::pal::windows::compat::controller::{self};
 
 /// # Safety
 /// `name` must be a NUL-terminated wide string.

@@ -55,26 +55,41 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - x86_64-unknown-linux-gnu
-          - i686-unknown-linux-musl
-          - armv7-unknown-linux-musleabihf
-          - aarch64-unknown-linux-musl
+        include:
+          - target: x86_64-unknown-linux-gnu
+            cpu: x64
+          - target: i686-unknown-linux-gnu
+            cpu: x86
+            compiler: gcc-multilib
+          - target: armv7-unknown-linux-gnueabihf
+            cpu: arm
+            compiler: gcc-arm-linux-gnueabihf
+          - target: aarch64-unknown-linux-gnu
+            cpu: aarch64
+            compiler: gcc-aarch64-linux-gnu
     env:
       RUSTUP_TOOLCHAIN: stable
-      CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: $/.github/actions/setup-rust
         with:
           targets: ${{ matrix.target }}
           cache-key: build-${{ matrix.target }}
-      - name: Build launcher
+      - name: Install target linker
+        if: matrix.compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.compiler }}
+      - name: Build library, proxy and launcher
         run: cargo xtask dist --target ${{ matrix.target }}
-      - name: Package executable with permissions
-        run: tar -czf usvfs-${{ matrix.target }}.tar.gz LICENSE -C target/dist usvfs
+      - name: Check ABI and exercise native clients
+        run: bash crates/usvfs_compat/tests/linux.sh ${{ matrix.cpu }}
+      - name: Package with executable permissions
+        run: |
+          tar -czf usvfs-${{ matrix.target }}.tar.gz LICENSE include/usvfs.h \
+            -C target/dist usvfs usvfs_${{ matrix.cpu }}.so usvfs_proxy_${{ matrix.cpu }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: usvfs-${{ matrix.target }}

@@ -5,10 +5,13 @@ fn main() -> std::process::ExitCode {
     vfs::os::windows::proxy_main()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    eprintln!(
-        "The cross-bitness proxy requires Windows. On Linux run cargo run -p usvfs -- --help"
-    );
+    vfs::os::linux::proxy_main()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn main() -> std::process::ExitCode {
+    eprintln!("usvfs_proxy is unsupported on this platform");
     std::process::ExitCode::FAILURE
 }

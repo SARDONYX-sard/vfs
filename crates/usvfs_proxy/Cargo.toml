@@ -13,6 +13,9 @@ path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
 vfs = { workspace = true, features = ["windows-runtime"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+vfs = { workspace = true, features = ["linux-abi"] }
+
 [features]
 default = ["log"]
 log = ["vfs/log"]

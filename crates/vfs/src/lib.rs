@@ -4,6 +4,11 @@
 //! for `Usvfs::load`. Once initialized, both use the same mapping,
 //! diagnostics and process launch operations.
 
+#[cfg(any(
+    all(windows, feature = "windows-runtime"),
+    all(target_os = "linux", feature = "linux-abi")
+))]
+pub mod abi;
 pub mod arch;
 mod link;
 pub mod os;

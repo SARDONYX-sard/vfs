@@ -8,83 +8,16 @@
 
 use std::ffi::c_void;
 
+use super::set_last_error;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
 };
 use windows_sys::core::BOOL;
 
-use super::{FALSE, TRUE, guard, set_last_error, ws};
+use crate::abi::{FALSE, TRUE, guard, ws};
 use crate::pal::windows::compat::controller::{self, err};
 use crate::pal::windows::compat::log::error;
 use crate::pal::windows::compat::spawn;
-
-fn live_processes() -> Vec<u32> {
-    controller::current()
-        .map(|c| c.control.processes())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|&p| crate::pal::windows::sys::process::is_alive(p))
-        .collect()
-}
-
-/// # Safety
-/// `count` valid; `ids` null or valid for `*count` entries.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn usvfsGetVFSProcessList(count: *mut usize, ids: *mut u32) -> BOOL {
-    guard(FALSE, || {
-        // SAFETY: caller contract.
-        let Some(count) = (unsafe { count.as_mut() }) else {
-            set_last_error(err::ERROR_INVALID_PARAMETER);
-            return FALSE;
-        };
-        let pids = live_processes();
-        if !ids.is_null() {
-            for (i, &p) in pids.iter().take(*count).enumerate() {
-                // SAFETY: i < *count, caller contract.
-                unsafe { *ids.add(i) = p };
-            }
-        }
-        *count = pids.len();
-        TRUE
-    })
-}
-
-/// # Safety
-/// Both pointers must be valid. The returned buffer is released by the
-/// caller with `free()` (CRT heap), as with usvfs.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn usvfsGetVFSProcessList2(
-    count: *mut usize,
-    buffer: *mut *mut u32,
-) -> BOOL {
-    unsafe extern "C" {
-        fn calloc(n: usize, size: usize) -> *mut c_void;
-    }
-    guard(FALSE, || {
-        if count.is_null() || buffer.is_null() {
-            set_last_error(err::ERROR_INVALID_PARAMETER);
-            return FALSE;
-        }
-        // SAFETY: checked non-null; caller contract.
-        unsafe {
-            *count = 0;
-            *buffer = std::ptr::null_mut();
-            let pids = live_processes();
-            if pids.is_empty() {
-                return TRUE;
-            }
-            let mem = calloc(pids.len(), 4) as *mut u32;
-            if mem.is_null() {
-                set_last_error(err::ERROR_NOT_ENOUGH_MEMORY);
-                return FALSE;
-            }
-            std::ptr::copy_nonoverlapping(pids.as_ptr(), mem, pids.len());
-            *count = pids.len();
-            *buffer = mem;
-        }
-        TRUE
-    })
-}
 
 /// Same signature as `CreateProcessW`.
 ///

@@ -3,17 +3,17 @@ use crate::{Result, cargo, run, usage};
 use std::path::{Path, PathBuf};
 
 use vfs::os::windows::WindowsBinaries;
-use vfs::target::{Os, Target};
+use vfs::target::{Cpu, Os, Target};
 
 enum Distribution {
     Windows(WindowsBinaries),
-    Linux,
+    Linux(Cpu),
 }
 
 impl Distribution {
     fn for_target(target: Target) -> Result<Self> {
         match target.os {
-            Os::Linux => Ok(Self::Linux),
+            Os::Linux => Ok(Self::Linux(target.cpu)),
             Os::Windows => WindowsBinaries::for_cpu(target.cpu)
                 .map(Self::Windows)
                 .ok_or_else(|| format!("unsupported Windows CPU {:?}", target.cpu)),
@@ -21,16 +21,37 @@ impl Distribution {
         }
     }
 
-    fn packages(&self) -> &'static [&'static str] {
+    fn packages(&self, static_musl: bool) -> &'static [&'static str] {
         match self {
             Self::Windows(_) => &["usvfs_compat", "usvfs_proxy"],
-            Self::Linux => &["usvfs"],
+            Self::Linux(_) if static_musl => &["usvfs"],
+            Self::Linux(_) => &["usvfs", "usvfs_compat", "usvfs_proxy"],
         }
     }
 
-    fn collect(&self, out: &Path, dist: &Path) -> Result<()> {
-        let Self::Windows(names) = self else {
-            return copy(&out.join("usvfs"), &dist.join("usvfs"));
+    fn collect(&self, out: &Path, dist: &Path, launcher: &Path, static_musl: bool) -> Result<()> {
+        let names = match self {
+            Self::Windows(names) => names,
+            Self::Linux(cpu) => {
+                copy(&out.join("usvfs"), &launcher.join("usvfs"))?;
+                if static_musl {
+                    return Ok(());
+                }
+                let suffix = match cpu {
+                    Cpu::X86 => "x86",
+                    Cpu::X86_64 => "x64",
+                    Cpu::Arm => "arm",
+                    Cpu::Aarch64 => "aarch64",
+                };
+                copy(
+                    &out.join("libusvfs_x64.so"),
+                    &dist.join(format!("usvfs_{suffix}.so")),
+                )?;
+                return copy(
+                    &out.join("usvfs_proxy_x64"),
+                    &dist.join(format!("usvfs_proxy_{suffix}")),
+                );
+            }
         };
         let pdb_dir = dist.join("pdb");
         std::fs::create_dir_all(&pdb_dir).map_err(|e| format!("{}: {e}", pdb_dir.display()))?;
@@ -103,11 +124,12 @@ pub fn dist(args: &[String]) -> Result<()> {
         if let Some(t) = target {
             cmd.args(["--target", t]);
             out.push(t);
-            if multiple && matches!(platform, Distribution::Linux) {
+            if multiple && matches!(platform, Distribution::Linux(_)) {
                 dest.push(t);
             }
         }
-        for package in platform.packages() {
+        let static_musl = target.map_or(cfg!(target_env = "musl"), |t| t.contains("musl"));
+        for package in platform.packages(static_musl) {
             cmd.args(["-p", package]);
         }
         if release {
@@ -115,7 +137,7 @@ pub fn dist(args: &[String]) -> Result<()> {
         }
         run(&mut cmd)?;
         std::fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-        platform.collect(&out.join(profile), &dest)
+        platform.collect(&out.join(profile), &dist, &dest, static_musl)
     };
     if targets.is_empty() {
         build(Distribution::for_target(Target::NATIVE)?, None)?;

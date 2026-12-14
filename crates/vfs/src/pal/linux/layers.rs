@@ -24,6 +24,15 @@ impl Backend {
     /// Recursive directory links are live. Individual files and shallow
     /// links are snapshotted into a private sparse layer at link time.
     pub(crate) fn link(&mut self, link: Mapping<'_>) -> io::Result<()> {
+        self.link_filtered(link, &[], &[])
+    }
+
+    pub(super) fn link_filtered(
+        &mut self,
+        link: Mapping<'_>,
+        suffixes: &[String],
+        dirs: &[String],
+    ) -> io::Result<()> {
         let Mapping {
             source,
             destination,
@@ -70,10 +79,18 @@ impl Backend {
             self.check_available(&root, name)?;
         }
 
-        let layer = if writable || flags & LINKFLAG_RECURSIVE != 0 {
+        let layer = if writable
+            || (flags & LINKFLAG_RECURSIVE != 0 && suffixes.is_empty() && dirs.is_empty())
+        {
             source
         } else {
-            self.stage(&source, name)?
+            self.stage(
+                &source,
+                name,
+                flags & LINKFLAG_RECURSIVE != 0,
+                suffixes,
+                dirs,
+            )?
         };
         let layers = self.roots.entry(root).or_default();
         if writable {
@@ -126,17 +143,22 @@ impl Backend {
         Ok(())
     }
 
-    fn stage(&mut self, source: &Path, name: Option<&std::ffi::OsStr>) -> io::Result<PathBuf> {
+    fn stage(
+        &mut self,
+        source: &Path,
+        name: Option<&std::ffi::OsStr>,
+        recursive: bool,
+        suffixes: &[String],
+        dirs: &[String],
+    ) -> io::Result<PathBuf> {
         let tmp = tempfile::tempdir()?;
         if let Some(name) = name {
             fs::copy(source, tmp.path().join(name))?;
         } else {
-            for entry in fs::read_dir(source)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    fs::copy(entry.path(), tmp.path().join(entry.file_name()))?;
-                }
+            if tmp.path().canonicalize()?.starts_with(source) {
+                return Err(invalid("staging directory inside source"));
             }
+            copy_tree(source, tmp.path(), recursive, suffixes, dirs)?;
         }
         let path = tmp.path().canonicalize()?;
         self.staged.push(tmp);
@@ -146,4 +168,30 @@ impl Backend {
     pub fn dump(&self) -> String {
         format!("{:#?}", self.roots)
     }
+}
+
+fn copy_tree(
+    src: &Path,
+    dst: &Path,
+    recursive: bool,
+    suffixes: &[String],
+    dirs: &[String],
+) -> io::Result<()> {
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let target = dst.join(&name);
+        let kind = entry.file_type()?;
+        if kind.is_file()
+            && !suffixes
+                .iter()
+                .any(|s| name.as_encoded_bytes().ends_with(s.as_bytes()))
+        {
+            fs::copy(entry.path(), target)?;
+        } else if recursive && kind.is_dir() && !dirs.iter().any(|s| name == s.as_str()) {
+            fs::create_dir(&target)?;
+            copy_tree(&entry.path(), &target, true, suffixes, dirs)?;
+        }
+    }
+    Ok(())
 }

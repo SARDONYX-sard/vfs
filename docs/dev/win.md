@@ -89,6 +89,12 @@ only creates the tag.
 | --- | --- | --- |
 | `log` | yes | Log through the `log` crate into the shared ring that MO2 reads with `usvfsGetLogMessages`. Build with `--no-default-features` to compile every log statement away. |
 
+## C ABI
+
+[usvfs.h](../../include/usvfs.h) lists the common exports. Parameter functions
+and `InitHooks` use C calling conventions. Other exports use `WINAPI`
+(stdcall on x86). Paths use UTF-16 and process creation uses Win32 handles.
+
 ## Test
 
 ```sh

@@ -28,3 +28,6 @@ impl UsvfsExt for crate::Usvfs {
         self.0.run(cmd, timeout)
     }
 }
+
+#[cfg(feature = "linux-abi")]
+pub use crate::pal::compat::proxy_main;

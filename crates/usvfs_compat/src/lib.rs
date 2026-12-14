@@ -1,3 +1,5 @@
-//! DLL artifact. Its exported C ABI is implemented in the Windows PAL.
-#![cfg(windows)]
+//! Shared library entry point for the usvfs ABI.
+#[cfg(target_os = "linux")]
+pub use vfs::abi::*;
+#[cfg(windows)]
 pub use vfs::os::windows::compat::*;

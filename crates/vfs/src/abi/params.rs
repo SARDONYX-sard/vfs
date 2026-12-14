@@ -76,6 +76,8 @@ pub struct UsvfsParameters {
     /// `CrashDumpsType` as u8.
     pub crash_dumps_type: u8,
     pub crash_dumps_path: [u8; 260],
+    // Explicitly initialize the MSVC alignment gap for byte-wise IPC.
+    pub(crate) reserved: [u8; 2],
     pub delay_process_ms: c_int,
 }
 
@@ -102,6 +104,7 @@ impl Default for UsvfsParameters {
             log_level: LogLevel::Debug as u8,
             crash_dumps_type: CrashDumpsType::None as u8,
             crash_dumps_path: [0; 260],
+            reserved: [0; 2],
             delay_process_ms: 0,
         }
     }
@@ -119,6 +122,13 @@ pub(crate) fn cstr_field(f: &[u8]) -> &str {
 }
 
 impl UsvfsParameters {
+    pub(crate) fn update_settings(&mut self, p: &Self) {
+        self.debug_mode = p.debug_mode;
+        self.log_level = p.log_level;
+        self.crash_dumps_type = p.crash_dumps_type;
+        self.crash_dumps_path = p.crash_dumps_path;
+        self.delay_process_ms = p.delay_process_ms;
+    }
     pub fn instance(&self) -> &str {
         cstr_field(&self.instance_name)
     }
@@ -142,8 +152,7 @@ impl UsvfsParameters {
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        // SAFETY: repr(C) POD struct; reading its bytes (including padding,
-        // which we zero-initialise via Default / ptr copies) is fine.
+        // SAFETY: repr(C) with every byte covered by initialized fields.
         unsafe { std::slice::from_raw_parts((self as *const Self).cast::<u8>(), size_of::<Self>()) }
     }
 }
@@ -198,7 +207,7 @@ pub unsafe extern "C" fn usvfsSetInstanceName(p: *mut UsvfsParameters, name: *co
     // SAFETY: caller contract.
     unsafe {
         if let Some(p) = p.as_mut() {
-            let s = crate::pal::windows::sys::cstr(name.cast());
+            let s = cstr(name.cast());
             p.set_instance(&String::from_utf8_lossy(s));
         }
     }
@@ -241,7 +250,7 @@ pub unsafe extern "C" fn usvfsSetCrashDumpPath(p: *mut UsvfsParameters, path: *c
     // SAFETY: caller contract.
     unsafe {
         if let Some(p) = p.as_mut() {
-            let s = crate::pal::windows::sys::cstr(path.cast());
+            let s = cstr(path.cast());
             if !s.is_empty() && s.len() < p.crash_dumps_path.len() {
                 copy_cstr(&mut p.crash_dumps_path, s);
             } else {
@@ -271,6 +280,18 @@ pub extern "C" fn usvfsLogLevelToString(lv: u8) -> *const c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn usvfsCrashDumpTypeToString(t: u8) -> *const c_char {
     CrashDumpsType::name(t).as_ptr()
+}
+
+/// Borrow a NUL-terminated narrow string as bytes (without the NUL).
+///
+/// # Safety
+/// `p` must be null or a NUL-terminated C string valid for `'a`.
+unsafe fn cstr<'a>(p: *const u8) -> &'a [u8] {
+    if p.is_null() {
+        return &[];
+    }
+    // SAFETY: forwarded contract.
+    unsafe { std::ffi::CStr::from_ptr(p.cast()).to_bytes() }
 }
 
 #[cfg(test)]

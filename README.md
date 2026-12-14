@@ -3,8 +3,9 @@
 A Rust implementation of [usvfs](https://github.com/ModOrganizer2/usvfs)
 for mod overlays. It provides a drop-in DLL and proxy for Mod Organizer 2
 on Windows and a native OverlayFS launcher on Linux.
-Only the Windows build exports the usvfs C ABI. The Linux build ships
-the `usvfs` executable and exposes a Rust API for native callers.
+Windows and GNU/Linux export the 38 functions in [usvfs.h](include/usvfs.h).
+Linux ships native ELF libraries and proxies. See the [Linux ABI notes](docs/dev/linux.md#native-c-abi)
+for process handles, flags and Windows-specific limitations.
 
 | Platform | Build, install and test |
 | --- | --- |
@@ -21,6 +22,7 @@ use `vfs::Usvfs` for mappings and process launches. The public `arch` and
 | Module | Responsibility |
 | --- | --- |
 | [session](crates/vfs/src/session.rs) and [link](crates/vfs/src/link.rs) | Shared controller operations and link validation |
+| [abi](crates/vfs/src/abi/) | Shared usvfs exports, parameter layout and calling conventions |
 | [overlay](crates/vfs/src/overlay/) | Snapshot builder, format and lookups |
 | [pal/linux](crates/vfs/src/pal/linux/) | OverlayFS layers and process namespaces |
 | [pal/windows](crates/vfs/src/pal/windows/) | Windows client, DLL runtime, hooks and proxy |

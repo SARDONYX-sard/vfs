@@ -69,15 +69,3 @@ pub unsafe fn wstr<'a>(p: *const u16) -> &'a [u16] {
     // SAFETY: forwarded contract.
     unsafe { std::slice::from_raw_parts(p, wcslen(p)) }
 }
-
-/// Borrow a NUL-terminated narrow string as bytes (without the NUL).
-///
-/// # Safety
-/// `p` must be null or a NUL-terminated C string valid for `'a`.
-pub unsafe fn cstr<'a>(p: *const u8) -> &'a [u8] {
-    if p.is_null() {
-        return &[];
-    }
-    // SAFETY: forwarded contract.
-    unsafe { std::ffi::CStr::from_ptr(p.cast()).to_bytes() }
-}

@@ -8,11 +8,11 @@
 
 use std::ffi::c_char;
 
-use windows_sys::core::BOOL;
+use super::Bool;
 
+use super::controller::{self, err};
+use super::params::copy_cstr;
 use super::{FALSE, TRUE, guard, set_last_error, with_controller, ws};
-use crate::pal::windows::compat::controller::{self, err};
-use crate::pal::windows::compat::params::copy_cstr;
 
 #[unsafe(no_mangle)]
 pub extern "system" fn usvfsClearVirtualMappings() {
@@ -30,7 +30,7 @@ pub unsafe extern "system" fn usvfsVirtualLinkFile(
     source: *const u16,
     destination: *const u16,
     flags: u32,
-) -> BOOL {
+) -> Bool {
     guard(FALSE, || {
         // SAFETY: caller contract.
         let (s, d) = unsafe { (ws(source), ws(destination)) };
@@ -45,7 +45,7 @@ pub unsafe extern "system" fn usvfsVirtualLinkDirectoryStatic(
     source: *const u16,
     destination: *const u16,
     flags: u32,
-) -> BOOL {
+) -> Bool {
     guard(FALSE, || {
         // SAFETY: caller contract.
         let (s, d) = unsafe { (ws(source), ws(destination)) };
@@ -56,7 +56,7 @@ pub unsafe extern "system" fn usvfsVirtualLinkDirectoryStatic(
 /// # Safety
 /// `size` must be valid; `buffer` null or valid for `*size` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn usvfsCreateVFSDump(buffer: *mut c_char, size: *mut usize) -> BOOL {
+pub unsafe extern "system" fn usvfsCreateVFSDump(buffer: *mut c_char, size: *mut usize) -> Bool {
     guard(FALSE, || {
         // SAFETY: caller contract.
         let Some(size) = (unsafe { size.as_mut() }) else {
