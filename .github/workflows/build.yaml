@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: build (${{ matrix.arch }})
+  windows:
+    name: Windows (${{ matrix.arch }})
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -48,3 +48,55 @@ jobs:
           name: vfs-${{ matrix.arch }}-pdb
           path: target/dist/pdb/*
           if-no-files-found: error
+
+  linux:
+    name: Linux (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - i686-unknown-linux-musl
+          - armv7-unknown-linux-musleabihf
+          - aarch64-unknown-linux-musl
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+          cache-key: build-${{ matrix.target }}
+      - name: Build launcher
+        run: cargo xtask dist --target ${{ matrix.target }}
+      - name: Package executable with permissions
+        run: tar -czf usvfs-${{ matrix.target }}.tar.gz LICENSE -C target/dist usvfs
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: usvfs-${{ matrix.target }}
+          path: usvfs-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: macOS portable crates (${{ matrix.target }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+          cache-key: build-${{ matrix.target }}
+      - name: Build portable crates
+        run: cargo build --release --locked --target ${{ matrix.target }} -p vfs_api -p vfs_core -p vfs_path
+      - name: Check workspace
+        run: cargo check --workspace --all-targets --locked --target ${{ matrix.target }}

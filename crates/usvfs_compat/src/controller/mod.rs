@@ -28,11 +28,10 @@ use crate::log::{debug, info, warning};
 use crate::params::UsvfsParameters;
 use crate::shared::{Control, SharedConfig, snapshot_name};
 
-pub const LINKFLAG_FAILIFEXISTS: u32 = 0x1;
-pub const LINKFLAG_MONITORCHANGES: u32 = 0x2;
-pub const LINKFLAG_CREATETARGET: u32 = 0x4;
-pub const LINKFLAG_RECURSIVE: u32 = 0x8;
-pub const LINKFLAG_FAILIFSKIPPED: u32 = 0x10;
+pub use vfs_api::{
+    LINKFLAG_CREATETARGET, LINKFLAG_FAILIFEXISTS, LINKFLAG_FAILIFSKIPPED, LINKFLAG_MONITORCHANGES,
+    LINKFLAG_RECURSIVE,
+};
 
 /// Win32 error codes used by the API.
 pub mod err {

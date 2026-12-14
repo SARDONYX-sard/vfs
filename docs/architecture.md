@@ -1,4 +1,4 @@
-# How vfs works
+# How vfs works on Windows
 
 This document explains the runtime logic of vfs: what happens between MO2
 calling `usvfsVirtualLinkDirectoryStatic` and a game reading a mod file.
@@ -42,7 +42,8 @@ lookup does not grow with the number of mods.
 | `vfs_win`      | Thin, sound Windows wrappers: NT strings/attributes with lifetimes, shared memory mappings, process helpers, code injection.              |
 | `usvfs_compat` | The usvfs-compatible DLL (`usvfs_x64.dll` / `usvfs_x86.dll`): exported API, controller, shared state, hooks.                              |
 | `usvfs_proxy`  | `usvfs_proxy_x64.exe` / `usvfs_proxy_x86.exe`: injects into a process of the other bitness.                                               |
-| `tools/*`      | `vfs_probe` (test client), `vfs_harness` (E2E tests and `vfs_bench`).                                                                     |
+| `vfs_api`      | Shared link flags and target definitions, including DLL and proxy names. |
+| `vfs_probe`, `vfs_harness` | Test client, end-to-end tests and `vfs_bench`. |
 
 ## 3. Paths
 

@@ -1,0 +1,15 @@
+[package]
+name = "vfs_linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+vfs_api.workspace = true
+libc = "0.2"
+linux-raw-sys = "0.12"
+tempfile.workspace = true
+
+[lints]
+workspace = true

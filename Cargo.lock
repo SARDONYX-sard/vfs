@@ -325,15 +325,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "usvfs"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "vfs_api",
+ "vfs_linux",
+]
+
+[[package]]
 name = "usvfs_compat"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "libc",
  "log",
  "parking_lot",
  "rustc-hash",
  "tempfile",
+ "vfs_api",
  "vfs_core",
  "vfs_hook",
  "vfs_path",
@@ -345,13 +354,16 @@ dependencies = [
 name = "usvfs_proxy"
 version = "0.1.0"
 dependencies = [
- "tempfile",
  "usvfs_compat",
  "vfs_core",
  "vfs_path",
  "vfs_win",
  "windows-sys 0.101.0",
 ]
+
+[[package]]
+name = "vfs_api"
+version = "0.1.0"
 
 [[package]]
 name = "vfs_core"
@@ -370,7 +382,8 @@ dependencies = [
  "libloading",
  "serde_json",
  "tempfile",
- "usvfs_compat",
+ "vfs_api",
+ "vfs_linux",
  "vfs_win",
  "windows-sys 0.101.0",
 ]
@@ -383,6 +396,16 @@ dependencies = [
  "parking_lot",
  "thiserror",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "vfs_linux"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "linux-raw-sys",
+ "tempfile",
+ "vfs_api",
 ]
 
 [[package]]
@@ -442,6 +465,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "vfs_api",
 ]
 
 [[package]]

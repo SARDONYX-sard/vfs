@@ -1,4 +1,4 @@
-//! Compare usvfs-ABI DLLs on the same synthetic mod setup.
+//! Compare the platform backend with a merged copy on the same synthetic mod setup.
 //!
 //! ```text
 //! vfs_bench --probe <vfs_probe.exe> [--mods 50] [--files 200] [--iters 20]
@@ -17,6 +17,7 @@ use vfs_harness::{LINKFLAG_CREATETARGET, LINKFLAG_RECURSIVE, Link, Usvfs};
 
 struct Opts {
     probe: PathBuf,
+    #[cfg(windows)]
     dlls: Vec<PathBuf>,
     mods: usize,
     files: usize,
@@ -26,6 +27,7 @@ struct Opts {
 fn parse() -> Opts {
     let mut o = Opts {
         probe: PathBuf::new(),
+        #[cfg(windows)]
         dlls: Vec::new(),
         mods: 50,
         files: 200,
@@ -36,6 +38,7 @@ fn parse() -> Opts {
         let v = it.next().unwrap_or_else(|| panic!("missing value for {a}"));
         match a.as_str() {
             "--probe" => o.probe = v.into(),
+            #[cfg(windows)]
             "--dll" => o.dlls.push(v.into()),
             "--mods" => o.mods = v.parse().unwrap(),
             "--files" => o.files = v.parse().unwrap(),
@@ -43,7 +46,7 @@ fn parse() -> Opts {
             _ => panic!("unknown argument {a}"),
         }
     }
-    assert!(o.probe.is_file(), "--probe must point to vfs_probe.exe");
+    assert!(o.probe.is_file(), "--probe must point to vfs_probe");
     o
 }
 
@@ -100,44 +103,24 @@ fn run_probe_native(probe: &Path, dir: &Path, iters: u32, out: &Path) -> String 
     std::fs::read_to_string(out).unwrap()
 }
 
-fn main() {
+pub fn run() {
     let o = parse();
-    let tmp = std::env::temp_dir().join(format!("vfs_bench_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let (data, mods, overwrite) = fixture(&tmp, o.mods, o.files);
+    let tmp = tempfile::tempdir().expect("benchmark directory");
+    let (data, mods, overwrite) = fixture(tmp.path(), o.mods, o.files);
     println!(
         "fixture: {} mods x {} files, {} base files, iters {}",
         o.mods, o.files, o.files, o.iters
     );
 
-    let merged = tmp.join("merged");
+    let merged = tmp.path().join("merged");
     copy_merged(&data, &mods, &merged);
-    let out = tmp.join("out.txt");
+    let out = tmp.path().join("out.txt");
     println!(
         "\n== native (physically merged copy)\n{}",
         run_probe_native(&o.probe, &merged, o.iters, &out)
     );
 
-    #[cfg(target_os = "linux")]
-    let native = [PathBuf::from("Linux OverlayFS")];
-    #[cfg(target_os = "linux")]
-    let backends = &native;
-    #[cfg(windows)]
-    let backends = &o.dlls;
-    for dll in backends {
-        #[cfg(target_os = "linux")]
-        let vfs = Usvfs::new();
-        #[cfg(windows)]
-        let instance = format!("vfs_bench_{}", std::process::id());
-        // SAFETY: the user passes usvfs-ABI DLLs.
-        #[cfg(windows)]
-        let vfs = match unsafe { Usvfs::load(dll, &instance, 3) } {
-            Ok(v) => v,
-            Err(e) => {
-                println!("== {}: load failed: {e}", dll.display());
-                continue;
-            }
-        };
+    let measure = |name: &str, vfs: &mut Usvfs| {
         let t = Instant::now();
         for m in &mods {
             vfs.link(&Link::Dir {
@@ -161,7 +144,7 @@ fn main() {
         ];
         let _ = std::fs::remove_file(&out);
         let r = vfs.run_hooked(&o.probe, &args, None, Duration::from_secs(600));
-        println!("\n== {}", dll.display());
+        println!("\n== {name}");
         println!(
             "link {} mods: {:.1} ms",
             mods.len(),
@@ -180,7 +163,18 @@ fn main() {
             }
             Err(e) => println!("hooked run failed: {e}"),
         }
-        drop(vfs);
+    };
+
+    #[cfg(target_os = "linux")]
+    measure("Linux OverlayFS", &mut Usvfs::default());
+
+    #[cfg(windows)]
+    for dll in &o.dlls {
+        let instance = format!("vfs_bench_{}", std::process::id());
+        // SAFETY: the user supplies a trusted usvfs-ABI DLL.
+        match unsafe { Usvfs::load(dll, &instance, 3) } {
+            Ok(mut vfs) => measure(&dll.display().to_string(), &mut vfs),
+            Err(e) => eprintln!("== {}: load failed: {e}", dll.display()),
+        }
     }
-    let _ = std::fs::remove_dir_all(&tmp);
 }

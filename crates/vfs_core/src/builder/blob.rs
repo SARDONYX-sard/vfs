@@ -1,9 +1,14 @@
 //! [`SnapshotBlob`]: the serialised snapshot, owned and 8-byte aligned.
 
+// Some 32-bit ABIs only align u64 to four bytes.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Word(u64);
+
 /// An 8-byte aligned, owned snapshot.
 #[derive(Clone)]
 pub struct SnapshotBlob {
-    words: Vec<u64>,
+    words: Vec<Word>,
     len: usize,
 }
 
@@ -18,7 +23,7 @@ impl std::fmt::Debug for SnapshotBlob {
 impl SnapshotBlob {
     pub(super) fn zeroed(len: usize) -> Self {
         SnapshotBlob {
-            words: vec![0u64; len.div_ceil(8)],
+            words: vec![Word(0); len.div_ceil(8)],
             len,
         }
     }
@@ -28,11 +33,11 @@ impl SnapshotBlob {
     }
 
     fn bytes_mut(&mut self) -> &mut [u8] {
-        &mut bytemuck::cast_slice_mut::<u64, u8>(&mut self.words)[..self.len]
+        &mut bytemuck::cast_slice_mut::<Word, u8>(&mut self.words)[..self.len]
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &bytemuck::cast_slice::<u64, u8>(&self.words)[..self.len]
+        &bytemuck::cast_slice::<Word, u8>(&self.words)[..self.len]
     }
 
     pub fn len(&self) -> usize {

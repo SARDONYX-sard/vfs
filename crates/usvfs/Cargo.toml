@@ -1,0 +1,18 @@
+[package]
+name = "usvfs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vfs_api.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+vfs_linux.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

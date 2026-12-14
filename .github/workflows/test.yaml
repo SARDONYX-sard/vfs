@@ -32,9 +32,32 @@ jobs:
       - uses: $/.github/actions/setup-rust
         with:
           cache-key: test
-      # Includes the end-to-end hook test (tools/vfs_harness/tests/e2e/).
+      # Includes the end-to-end hook test (crates/vfs_harness/tests/e2e/).
       - name: cargo test
         run: cargo test --workspace --locked
+
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          components: clippy
+          cache-key: linux-test
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Unit tests
+        run: cargo test --workspace --lib --bins --locked
+      - name: OverlayFS integration tests
+        shell: bash
+        run: |
+          if unshare --map-current-user --mount true; then
+            cargo test --locked -p usvfs --test linux
+          else
+            echo "::warning::Runner denies unprivileged namespaces. OverlayFS tests require a compatible host."
+          fi
 
   lint:
     runs-on: windows-latest

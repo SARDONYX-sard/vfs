@@ -24,15 +24,11 @@ use crate::params::UsvfsParameters;
 /// Name of the init export called by the injection stub.
 pub const INIT_FUNCTION: &str = "InitHooks";
 
-#[cfg(target_pointer_width = "64")]
-const OTHER_PROXY: &str = "usvfs_proxy_x86.exe";
-#[cfg(target_pointer_width = "32")]
-const OTHER_PROXY: &str = "usvfs_proxy_x64.exe";
-
-#[cfg(target_pointer_width = "64")]
-pub const DLL_NAME: &str = "usvfs_x64.dll";
-#[cfg(target_pointer_width = "32")]
-pub const DLL_NAME: &str = "usvfs_x86.dll";
+const BINARIES: vfs_api::target::WindowsBinaries = vfs_api::target::Target::NATIVE
+    .windows_binaries()
+    .expect("unsupported Windows CPU");
+const OTHER_PROXY: &str = BINARIES.other_proxy;
+pub const DLL_NAME: &str = BINARIES.dll;
 
 /// Full path of this DLL (the one to inject into same-bitness children).
 pub fn own_module_path() -> Vec<u16> {

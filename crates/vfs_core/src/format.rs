@@ -28,7 +28,7 @@ pub const VERSION: u32 = 1;
 /// Sentinel for "no node".
 pub const NONE: u32 = u32::MAX;
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct Header {
     pub magic: [u8; 8],
@@ -56,7 +56,7 @@ pub struct StrRef {
     pub len: u32,
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct RawNode {
     /// `hash_folded` of the full folded virtual path.
@@ -80,7 +80,7 @@ pub struct RawNode {
     pub change: u64,
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
 pub struct InvEntry {
     /// `hash_folded` of the folded DOS source path. `node == NONE` marks an

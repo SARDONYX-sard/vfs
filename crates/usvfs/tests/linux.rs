@@ -3,9 +3,9 @@
 use std::fs;
 use std::process::Command;
 use std::time::Duration;
-use usvfs_x64::linux::*;
+use vfs_linux::*;
 
-const PROXY: &str = env!("CARGO_BIN_EXE_usvfs_proxy_x64");
+const PROXY: &str = env!("CARGO_BIN_EXE_usvfs");
 
 #[test]
 fn virtual_working_directory_and_failed_setup() {
@@ -16,7 +16,7 @@ fn virtual_working_directory_and_failed_setup() {
     fs::create_dir(&data).unwrap();
     fs::create_dir_all(source.join("only-in-mod")).unwrap();
     fs::write(source.join("only-in-mod/file"), "contents").unwrap();
-    let vfs = Usvfs::new();
+    let mut vfs = Usvfs::new();
     vfs.link(&Link::Dir {
         source: source.clone(),
         destination: data.clone(),
@@ -137,8 +137,8 @@ fn shallow_links_ephemeral_writes_and_errors() {
     fs::create_dir(&data).unwrap();
     fs::create_dir_all(source.join("nested")).unwrap();
     fs::write(source.join("file"), "original").unwrap();
-    let vfs = Usvfs::new();
-    let link = |source, flags| {
+    let mut vfs = Usvfs::new();
+    let mut link = |source, flags| {
         vfs.link(&Link::Dir {
             source,
             destination: data.clone(),

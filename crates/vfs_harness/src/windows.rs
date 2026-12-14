@@ -12,7 +12,7 @@
 
 use std::ffi::{CString, c_char, c_void};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use libloading::{Library, Symbol};
@@ -21,28 +21,8 @@ use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 
-pub const LINKFLAG_FAILIFEXISTS: u32 = 0x1;
-pub const LINKFLAG_CREATETARGET: u32 = 0x4;
-pub const LINKFLAG_RECURSIVE: u32 = 0x8;
-
+use vfs_api::Link;
 type Bool = i32;
-
-/// One mapping as MO2 would issue it.
-#[derive(Debug, Clone)]
-pub enum Link {
-    Dir {
-        source: PathBuf,
-        destination: PathBuf,
-        flags: u32,
-    },
-    File {
-        source: PathBuf,
-        destination: PathBuf,
-        flags: u32,
-    },
-}
-
-/// A loaded usvfs-compatible DLL.
 pub struct Usvfs {
     lib: Library,
     params: *mut c_void,

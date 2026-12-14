@@ -1,16 +1,6 @@
 [workspace]
 resolver = "3"
-members = [
-    "crates/vfs_path",
-    "crates/vfs_core",
-    "crates/vfs_hook",
-    "crates/vfs_win",
-    "crates/usvfs_compat",
-    "crates/usvfs_proxy",
-    "tools/vfs_probe",
-    "tools/vfs_harness",
-    "xtask",
-]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +9,8 @@ rust-version = "1.100"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+vfs_api = { path = "crates/vfs_api" }
+vfs_linux = { path = "crates/vfs_linux" }
 vfs_path = { path = "crates/vfs_path" }
 vfs_core = { path = "crates/vfs_core" }
 vfs_hook = { path = "crates/vfs_hook" }

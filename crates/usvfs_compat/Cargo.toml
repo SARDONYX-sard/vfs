@@ -12,6 +12,7 @@ name = "usvfs_x64"
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(windows)'.dependencies]
+vfs_api.workspace = true
 vfs_core.workspace = true
 vfs_path.workspace = true
 vfs_hook.workspace = true
@@ -29,10 +30,6 @@ default = ["log"]
 log = ["dep:log"]
 
 [dev-dependencies]
-tempfile.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
 tempfile.workspace = true
 
 [lints]
