@@ -1,249 +1,85 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//
-// Written with reference to usvfs (https://github.com/ModOrganizer2/usvfs):
-// - src/usvfs_proxy/main.cpp
-// - src/usvfs_helper/inject.cpp
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
-//! `usvfs_proxy_{x64,x86}.exe` replacement.
-//!
-//! Command line (same as usvfs):
-//!
-//! ```text
-//! usvfs_proxy --instance <name> (--executable <path> [args...] | --pid <pid> [--tid <tid>])
-//! ```
-//!
-//! Used when the hooked process and its child differ in bitness: the proxy of
-//! the child's architecture performs the injection.
-
-#![cfg_attr(not(test), windows_subsystem = "windows")]
-
-use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
-use std::process::ExitCode;
-
-use usvfs_x64::log::{error, info};
-use usvfs_x64::shared::{Control, SharedConfig, snapshot_name};
-use usvfs_x64::spawn::{DLL_NAME, INIT_FUNCTION};
-use vfs_win::inject;
-use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessW, OpenProcess, OpenThread, PROCESS_ALL_ACCESS,
-    PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, THREAD_ALL_ACCESS,
-};
-
-struct Args {
-    instance: String,
-    executable: Option<String>,
-    pid: u32,
-    tid: u32,
-    rest: Vec<String>,
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    windows::main()
 }
 
-fn parse() -> Result<Args, String> {
-    let mut it = std::env::args().skip(1);
-    let mut a = Args {
-        instance: String::new(),
-        executable: None,
-        pid: 0,
-        tid: 0,
-        rest: Vec::new(),
-    };
-    while let Some(k) = it.next() {
-        let mut val = || it.next().ok_or_else(|| format!("argument missing {k}"));
-        match k.as_str() {
-            "--instance" => a.instance = val()?,
-            "--executable" => a.executable = Some(val()?),
-            "--pid" => a.pid = val()?.parse().map_err(|e| format!("--pid: {e}"))?,
-            "--tid" => a.tid = val()?.parse().map_err(|e| format!("--tid: {e}"))?,
-            _ => a.rest.push(k),
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, ExitCode};
+    use usvfs_x64::linux::{LINKFLAG_CREATETARGET, LINKFLAG_RECURSIVE, Link, Usvfs};
+    const USAGE: &str = "Usage: usvfs --data DIR [--mod DIR | --file SOURCE NAME | --overwrite DIR]... -- COMMAND [ARG ...]";
+    fn launch() -> Result<u8, String> {
+        let mut args = std::env::args_os().skip(1);
+        let mut data = None;
+        let mut linked = false;
+        let vfs = Usvfs::new();
+        while let Some(option) = args.next() {
+            if option == "--help" {
+                println!("{USAGE}");
+                return Ok(0);
+            }
+            if option == "--" {
+                if !linked {
+                    return Err(USAGE.into());
+                }
+                let mut cmd = Command::new(args.next().ok_or(USAGE)?);
+                cmd.args(args);
+                let status = vfs
+                    .run(cmd, None)
+                    .map_err(|e| format!("launch or overlay setup failed: {e}"))?;
+                return Ok(status
+                    .code()
+                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+                    as u8);
+            }
+            let source = std::path::PathBuf::from(args.next().ok_or(USAGE)?);
+            if option == "--data" {
+                if data.is_some() && !linked {
+                    return Err(USAGE.into());
+                }
+                data = Some(source);
+                linked = false;
+                continue;
+            }
+            let destination = data.clone().ok_or(USAGE)?;
+            let link = if option == "--file" {
+                let name = std::path::PathBuf::from(args.next().ok_or(USAGE)?);
+                if name.file_name() != Some(name.as_os_str()) {
+                    return Err("expected a single file name".into());
+                }
+                Link::File {
+                    source,
+                    destination: destination.join(name),
+                    flags: 0,
+                }
+            } else {
+                let flags = if option == "--mod" {
+                    LINKFLAG_RECURSIVE
+                } else if option == "--overwrite" {
+                    LINKFLAG_CREATETARGET | LINKFLAG_RECURSIVE
+                } else {
+                    return Err(USAGE.into());
+                };
+                Link::Dir {
+                    source,
+                    destination,
+                    flags,
+                }
+            };
+            vfs.link(&link).map_err(|e| format!("{link:?}: {e}"))?;
+            linked = true;
         }
+        Err(USAGE.into())
     }
-    if a.instance.is_empty() {
-        return Err("argument missing instance".into());
-    }
-    Ok(a)
-}
-
-fn config_of(instance: &str, control: &Control) -> SharedConfig {
-    let g = control.generation();
-    if g == 0 {
-        return SharedConfig::default();
-    }
-    let Ok(map) = vfs_win::shm::Mapping::open(&snapshot_name(instance, g), 0, false) else {
-        return SharedConfig::default();
-    };
-    // SAFETY: published generations are immutable.
-    match vfs_core::Snapshot::from_bytes(unsafe { map.bytes() }) {
-        Ok(s) => SharedConfig::decode(s.extra()),
-        Err(_) => SharedConfig::default(),
-    }
-}
-
-fn dll_path() -> Vec<u16> {
-    let exe = vfs_win::process::module_path(None).unwrap_or_default();
-    let dir_end = exe.iter().rposition(|&u| u == vfs_path::SEP).unwrap_or(0);
-    let mut p = exe[..dir_end].to_vec();
-    p.push(vfs_path::SEP);
-    p.extend(DLL_NAME.encode_utf16());
-    p
-}
-
-fn owned(h: *mut std::ffi::c_void, what: &str) -> Result<OwnedHandle, String> {
-    if h.is_null() {
-        return Err(format!("{what}: {}", vfs_win::Win32Error::last()));
-    }
-    // SAFETY: freshly opened handle that nobody else owns.
-    Ok(unsafe { OwnedHandle::from_raw_handle(h) })
-}
-
-/// What every injection needs: our DLL next to the proxy and the
-/// parameters the hooked process starts with.
-struct Payload {
-    dll: Vec<u16>,
-    params: Vec<u8>,
-}
-
-impl Payload {
-    /// Inject into `process` through `thread`, which must be suspended.
-    fn inject_suspended(&self, process: &OwnedHandle, thread: &OwnedHandle) -> Result<(), String> {
-        inject::inject_suspended(
-            process.as_handle(),
-            thread.as_handle(),
-            &self.dll,
-            INIT_FUNCTION,
-            &self.params,
-        )
-        .map_err(|e| e.to_string())
-    }
-}
-
-fn run() -> Result<(), String> {
-    let a = parse()?;
-    let control = Control::open(&a.instance)
-        .map_err(|e| format!("failed to connect to vfs {}: {e}", a.instance))?;
-    let payload = Payload {
-        dll: dll_path(),
-        params: control.read_params().as_bytes().to_vec(),
-    };
-    let config = config_of(&a.instance, &control);
-    info!(
-        "proxy: instance {} exe {:?} pid {}",
-        a.instance, a.executable, a.pid
-    );
-    match &a.executable {
-        Some(exe) => start_executable(exe, &a.rest, &config, &payload),
-        None if a.pid != 0 => attach(a.pid, a.tid, &config, &payload),
-        None => Err("not all required settings set".into()),
-    }
-}
-
-/// `--executable`: start it suspended (no instruction of it has run yet),
-/// inject, then let it run.
-fn start_executable(
-    exe: &str,
-    rest: &[String],
-    config: &SharedConfig,
-    payload: &Payload,
-) -> Result<(), String> {
-    let mut cmd = format!("\"{exe}\"");
-    for r in rest {
-        cmd.push(' ');
-        cmd.push_str(r);
-    }
-    let exe_w = vfs_win::wide(exe);
-    let mut cmd_w = vfs_win::wide(&cmd);
-    let cwd = std::path::Path::new(exe)
-        .parent()
-        .map(|p| vfs_win::wide(&p.to_string_lossy()));
-    // SAFETY: zeroed POD structs.
-    let (mut si, mut pi): (STARTUPINFOW, PROCESS_INFORMATION) =
-        unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
-    si.cb = size_of::<STARTUPINFOW>() as u32;
-    // SAFETY: valid NUL-terminated buffers and out-structs.
-    let ok = unsafe {
-        CreateProcessW(
-            exe_w.as_ptr(),
-            cmd_w.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-            CREATE_SUSPENDED,
-            std::ptr::null(),
-            cwd.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-            &si,
-            &mut pi,
-        )
-    };
-    if ok == 0 {
-        return Err(format!(
-            "failed to start {exe}: {}",
-            vfs_win::Win32Error::last()
-        ));
-    }
-    let process = owned(pi.hProcess, "process")?;
-    let thread = owned(pi.hThread, "thread")?;
-    if !config.is_blacklisted(&exe.encode_utf16().collect::<Vec<_>>(), &[]) {
-        payload.inject_suspended(&process, &thread)?;
-    }
-    // SAFETY: owned thread handle.
-    unsafe { ResumeThread(thread.as_raw_handle()) };
-    Ok(())
-}
-
-/// `--pid [--tid]`: inject into an existing process, through the given
-/// (suspended) thread, or else by suspending all of its threads.
-fn attach(pid: u32, tid: u32, config: &SharedConfig, payload: &Payload) -> Result<(), String> {
-    // SAFETY: plain FFI; the result is owned right away.
-    let process = owned(
-        unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, pid) },
-        "OpenProcess",
-    )?;
-    let exe_path = process_image(&process);
-    if config.is_blacklisted(&exe_path, &[]) {
-        info!(
-            "not injecting {} as application is blacklisted",
-            vfs_path::display(&exe_path)
-        );
-        return Ok(());
-    }
-    if tid != 0 {
-        // SAFETY: plain FFI; the result is owned right away.
-        let thread = owned(
-            unsafe { OpenThread(THREAD_ALL_ACCESS, 0, tid) },
-            "OpenThread",
-        )?;
-        return payload.inject_suspended(&process, &thread);
-    }
-    inject::inject_running(
-        process.as_handle(),
-        pid,
-        &payload.dll,
-        INIT_FUNCTION,
-        &payload.params,
-    )
-    .map_err(|e| e.to_string())
-}
-
-/// The executable path of `process` (empty on failure).
-fn process_image(process: &OwnedHandle) -> Vec<u16> {
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: valid handle and buffer.
-    let n = unsafe {
-        windows_sys::Win32::System::ProcessStatus::GetModuleFileNameExW(
-            process.as_raw_handle(),
-            std::ptr::null_mut(),
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-        )
-    };
-    buf.truncate(n as usize);
-    buf
-}
-
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+    match launch() {
+        Ok(code) => ExitCode::from(code),
         Err(e) => {
-            error!("proxy: {e}");
-            eprintln!("usvfs proxy: {e}");
+            eprintln!("{e}");
             ExitCode::FAILURE
         }
     }

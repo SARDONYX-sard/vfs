@@ -5,7 +5,8 @@
 //! cargo xtask release <X.Y.Z|major|minor|patch> [--push] [--dry-run]
 //! ```
 //!
-//! `dist` builds `usvfs_compat` (the DLL) and `usvfs_proxy` for every target
+//! On Linux `dist` defaults to x86_64 GNU/Linux and produces target/dist/usvfs.
+//! On Windows `dist` builds `usvfs_compat` (the DLL) and `usvfs_proxy` for every target
 //! (default: x86_64 and i686 MSVC) in release mode and collects the outputs
 //! under the names MO2 expects:
 //!

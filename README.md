@@ -3,14 +3,49 @@
 A fast, drop-in replacement for [usvfs](https://github.com/ModOrganizer2/usvfs),
 the virtual file system used by Mod Organizer 2, written in Rust.
 
-It exports the same `usvfs*` API (compatible with usvfs 0.5.7.x), so MO2 uses
+On Windows it exports the same `usvfs*` API (compatible with usvfs 0.5.7.x), so MO2 uses
 it without changes. Internally every hooked file operation is a single hash
 lookup in an immutable, shared-memory snapshot of the mod overlay: no locks,
 no allocations, and no per-mod cost.
 
 How it works: [docs/architecture.md](docs/architecture.md).
 
-## Benchmark
+## Linux and WSL 2
+
+The native Linux launcher gives a command and its children a merged view of
+existing directories using OverlayFS in a private mount namespace. It runs
+as your user. The Windows DLL ABI and injection into running processes are
+Windows-only.
+
+Use Rust stable, x86_64 GNU/Linux, a kernel with OverlayFS `lowerdir+`
+support (Linux 6.8+), and unprivileged user and mount namespaces. In WSL,
+keep the game, mods and writable layer on the Linux filesystem (e.g. under
+`$HOME`). The upper layer needs extended attributes and a writable parent
+on the same filesystem for a temporary work directory.
+
+```sh
+cargo +stable xtask dist
+cargo +stable test --workspace
+target/dist/usvfs --data "$HOME/game/Data" \
+  --mod "$HOME/mods/A" --mod "$HOME/mods/B" \
+  --overwrite "$HOME/overwrite" -- "$HOME/game/game" --fullscreen
+```
+
+* Create all directories first. Later mods take precedence. Use
+  `--file SOURCE NAME` to snapshot one file under a single name in the
+  current data directory. Repeat `--data` for another disjoint mount.
+* The overwrite directory always wins. Changes to existing files copy up
+  there and deletions leave OverlayFS whiteouts. Without `--overwrite`,
+  changes last for one run. Keep upper directories exclusive to one run
+  at a time. Leave the lower layers unchanged while mounted.
+* Paths follow Linux case and symlink rules. This is a filesystem view,
+  not a sandbox. Paths outside the roots remain accessible. Use a foreground
+  command that waits for its children. Temporary layers are cleaned up when
+  that command exits. A failed mount aborts launch.
+* Rust callers can use `usvfs_x64::linux::{Usvfs, Link}` from
+  `usvfs_compat` and pass a `std::process::Command` to `Usvfs::run`.
+
+## Windows benchmark
 
 50 mods × 200 files, release build, per operation:
 
@@ -24,7 +59,7 @@ How it works: [docs/architecture.md](docs/architecture.md).
 
 Run it yourself with `cargo run --release -p vfs_harness --bin vfs_bench`.
 
-## Requirements
+## Windows requirements
 
 * Windows 10 or 11 (x64). No optional Windows feature is needed.
 * Mod Organizer 2 built against usvfs 0.5.x.
@@ -32,7 +67,7 @@ Run it yourself with `cargo run --release -p vfs_harness --bin vfs_bench`.
 The binaries link the MSVC runtime statically, so no Visual C++
 redistributable is required.
 
-## Install
+## Windows install
 
 1. Download `vfs-<version>.zip` from the releases page.
 2. Close MO2 and back up these files in the MO2 directory:
@@ -45,7 +80,7 @@ To uninstall, restore the backup.
 All four files are needed: the proxies inject the DLL of the other bitness
 when a 64-bit process starts a 32-bit one or vice versa.
 
-## Build
+## Windows build
 
 ```sh
 cargo xtask dist

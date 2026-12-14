@@ -6,12 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 iced-x86.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
-
-[target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
 [lints]

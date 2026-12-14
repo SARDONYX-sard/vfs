@@ -14,12 +14,18 @@ path = "src/main.rs"
 default = ["log"]
 log = ["usvfs_compat/log"]
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 usvfs_compat = { workspace = true, default-features = false }
 vfs_win.workspace = true
 vfs_path.workspace = true
 vfs_core.workspace = true
 windows-sys.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+usvfs_compat.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

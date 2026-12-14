@@ -329,6 +329,7 @@ name = "usvfs_compat"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "libc",
  "log",
  "parking_lot",
  "rustc-hash",
@@ -344,6 +345,7 @@ dependencies = [
 name = "usvfs_proxy"
 version = "0.1.0"
 dependencies = [
+ "tempfile",
  "usvfs_compat",
  "vfs_core",
  "vfs_path",
@@ -368,6 +370,7 @@ dependencies = [
  "libloading",
  "serde_json",
  "tempfile",
+ "usvfs_compat",
  "vfs_win",
  "windows-sys 0.101.0",
 ]

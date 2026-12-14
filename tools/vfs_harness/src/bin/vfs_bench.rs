@@ -118,9 +118,19 @@ fn main() {
         run_probe_native(&o.probe, &merged, o.iters, &out)
     );
 
-    for dll in &o.dlls {
+    #[cfg(target_os = "linux")]
+    let native = [PathBuf::from("Linux OverlayFS")];
+    #[cfg(target_os = "linux")]
+    let backends = &native;
+    #[cfg(windows)]
+    let backends = &o.dlls;
+    for dll in backends {
+        #[cfg(target_os = "linux")]
+        let vfs = Usvfs::new();
+        #[cfg(windows)]
         let instance = format!("vfs_bench_{}", std::process::id());
         // SAFETY: the user passes usvfs-ABI DLLs.
+        #[cfg(windows)]
         let vfs = match unsafe { Usvfs::load(dll, &instance, 3) } {
             Ok(v) => v,
             Err(e) => {

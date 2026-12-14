@@ -6,7 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 vfs_core.workspace = true
 vfs_path.workspace = true
 iced-x86.workspace = true

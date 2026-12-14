@@ -28,8 +28,10 @@
 //! Results go to `--out` (a path outside the VFS) one line per op, so the
 //! harness can compare them without console plumbing.
 
+#[cfg(windows)]
 mod apc;
 mod bench;
+#[cfg(windows)]
 mod handles;
 
 use std::fmt::Write as _;
@@ -91,12 +93,16 @@ fn op(spec: &str, out: &mut String) {
             Ok(p) => writeln!(out, "cwd = {}", p.display()).unwrap(),
             Err(e) => writeln!(out, "cwd ! {}", e.kind()).unwrap(),
         },
+        #[cfg(windows)]
         "apclist" => apc::apc_list(arg, out),
+        #[cfg(windows)]
         "dupdelete" => report(out, "dupdelete", arg, handles::dup_delete(arg)),
+        #[cfg(windows)]
         "xdup" => {
             let r = handles::cross_dup(arg, out);
             report(out, "xdup", arg, r);
         }
+        #[cfg(windows)]
         "adopt" => handles::adopt(out),
         "module" => {
             let p = std::env::current_exe()

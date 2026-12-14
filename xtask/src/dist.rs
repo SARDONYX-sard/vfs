@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use crate::{Result, cargo, run, usage};
 
+#[cfg(not(target_os = "linux"))]
 const DEFAULT_TARGETS: [&str; 2] = ["x86_64-pc-windows-msvc", "i686-pc-windows-msvc"];
+#[cfg(target_os = "linux")]
+const DEFAULT_TARGETS: [&str; 1] = ["x86_64-unknown-linux-gnu"];
 
 fn target_dir() -> Result<PathBuf> {
     let out = cargo()
@@ -54,7 +57,7 @@ pub fn dist(args: &[String]) -> Result<()> {
     let root = target_dir()?;
     let dist = root.join("dist");
     let pdb_dir = dist.join("pdb");
-    std::fs::create_dir_all(&pdb_dir).map_err(|e| format!("{}: {e}", pdb_dir.display()))?;
+    std::fs::create_dir_all(&dist).map_err(|e| format!("{}: {e}", dist.display()))?;
 
     let profile = if release { "release" } else { "debug" };
     for t in &targets {
@@ -68,6 +71,11 @@ pub fn dist(args: &[String]) -> Result<()> {
         run(&mut cmd)?;
 
         let out = root.join(t).join(profile);
+        if t.contains("-linux-") {
+            copy(&out.join("usvfs_proxy_x64"), &dist.join("usvfs"))?;
+            continue;
+        }
+        std::fs::create_dir_all(&pdb_dir).map_err(|e| format!("{}: {e}", pdb_dir.display()))?;
         for (stem, ext, dest) in [
             ("usvfs_x64", "dll", format!("usvfs_{arch}.dll")),
             ("usvfs_proxy_x64", "exe", format!("usvfs_proxy_{arch}.exe")),
