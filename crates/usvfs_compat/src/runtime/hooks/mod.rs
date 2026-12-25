@@ -77,6 +77,7 @@ mod lifetime;
 mod names;
 mod open;
 mod process;
+mod program;
 mod rename;
 mod resolve;
 

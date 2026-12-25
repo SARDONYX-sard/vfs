@@ -8,7 +8,8 @@
 //! * `CreateProcessInternalW`: the function behind every Win32
 //!   `CreateProcess*` variant. A child of a hooked process must see the VFS
 //!   too, so we start it suspended (its first instruction has not run yet),
-//!   inject our DLL (`crate::spawn`) and only then let it run.
+//!   inject our DLL (`crate::spawn`) and only then let it run. A program that
+//!   only a mod has is started by its physical path (`super::program`).
 //! * `GetModuleFileNameW`: the path a loaded DLL / EXE was loaded from. A
 //!   module loaded through a redirect physically lives in a mod; programs
 //!   that locate their data relative to it must get the virtual path.
@@ -19,7 +20,8 @@ use vfs_path::fold_into;
 use vfs_win::nt::*;
 use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, PROCESS_INFORMATION};
 
-use super::{originals, run};
+use super::resolve::real_file;
+use super::{originals, program, run};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "system" fn create_process_internal_w(
@@ -39,8 +41,9 @@ pub(super) unsafe extern "system" fn create_process_internal_w(
     let orig = originals()
         .create_process_internal_w
         .expect("hooked only if present");
-    let call = |flags: u32| {
-        // SAFETY: forwarding with possibly extra CREATE_SUSPENDED.
+    let call = |application_name: *const u16, flags: u32| {
+        // SAFETY: forwarding with possibly extra CREATE_SUSPENDED and the
+        // physical path of the program.
         unsafe {
             orig(
                 token,
@@ -58,10 +61,18 @@ pub(super) unsafe extern "system" fn create_process_internal_w(
             )
         }
     };
+    // SAFETY: caller strings are NUL-terminated or null.
+    let found = unsafe { program::find(application_name, command_line) };
     run(
-        || call(creation_flags),
-        |rt, _| {
-            let ok = call(creation_flags | CREATE_SUSPENDED);
+        || call(application_name, creation_flags),
+        |rt, s| {
+            // The command line stays as it is: the child sees the virtual path
+            // as its first argument.
+            let real = found
+                .and_then(|path| real_file(rt, &path, s))
+                .map(|path| vfs_win::wide_units(&path));
+            let program = real.as_ref().map_or(application_name, |path| path.as_ptr());
+            let ok = call(program, creation_flags | CREATE_SUSPENDED);
             if ok == 0 || process_information.is_null() {
                 return Some(ok);
             }

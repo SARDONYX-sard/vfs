@@ -24,6 +24,10 @@
 //!   module                 print GetModuleFileNameW of the probe itself
 //!   hookname               hook GetModuleFileNameW as Skyrim Together does under MO2,
 //!                          then print whether the hook ran and what it returned
+//!   spawn:<exe>=<file>     run another probe, `<exe> --out <file> module`, by its
+//!                          command line only (as Chromium does), print what it wrote
+//!   spawnbare:<exe>=<file> the same, without quotes around the path
+//!   spawnapp:<exe>=<file>  the same, with the path as the application name too
 //!   bench:<dir>:<iters>    micro benchmark (attributes / open+read / enumerate)
 //! ```
 //!
@@ -34,6 +38,7 @@ mod apc;
 mod bench;
 mod handles;
 mod module_name;
+mod spawn;
 
 use std::fmt::Write as _;
 
@@ -108,6 +113,13 @@ fn op(spec: &str, out: &mut String) {
             writeln!(out, "module = {p}").unwrap();
         }
         "hookname" => module_name::hook(out),
+        "spawn" | "spawnbare" | "spawnapp" => {
+            let (exe, file) = arg.split_once('=').unwrap_or((arg, ""));
+            match spawn::spawn(exe, file, cmd) {
+                Ok(text) => writeln!(out, "{cmd} {}", text.trim_end()).unwrap(),
+                Err(e) => writeln!(out, "{cmd} ! {e}").unwrap(),
+            }
+        }
         "bench" => {
             let (dir, iters) = arg.rsplit_once(':').unwrap_or((arg, "100"));
             bench::bench(dir, iters.parse().unwrap_or(100), out);

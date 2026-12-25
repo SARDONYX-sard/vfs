@@ -300,7 +300,9 @@ post the completion packet.
 
 `CreateProcessInternalW` creates the child suspended, then injects unless the
 executable or command line matches the blacklist, and finally resumes it
-(unless the caller asked for `CREATE_SUSPENDED`). `GetModuleFileNameW` uses
+(unless the caller asked for `CREATE_SUSPENDED`). The kernel opens the program
+file itself, where no hook sees it, so a program that a mod provides is passed
+by its physical path; the command line keeps the virtual one. `GetModuleFileNameW` uses
 the inverse table so a DLL loaded from a mod reports its virtual location,
 which is what games and script extenders expect.
 

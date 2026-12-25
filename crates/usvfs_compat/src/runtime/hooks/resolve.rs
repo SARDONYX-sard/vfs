@@ -18,6 +18,7 @@ use vfs_path::{NtKeyInput, SEP, fold_into, nt_to_key_input};
 use vfs_win::nt::*;
 
 use super::originals;
+use crate::runtime::changes::Resolved;
 use crate::runtime::dir;
 use crate::runtime::handles::Tracked;
 use crate::runtime::{Runtime, Scratch};
@@ -73,6 +74,23 @@ pub(super) fn resolve_name(rt: &Runtime, root: HANDLE, name: &[u16], s: &mut Scr
 pub(super) fn source_nt(node: NodeRef<'_>, out: &mut Vec<u16>) -> bool {
     out.clear();
     node.write_source_nt(out)
+}
+
+/// The physical path of the file at the full DOS path `path`, if the VFS puts
+/// it somewhere else.
+pub(super) fn real_file(rt: &Runtime, path: &[u16], s: &mut Scratch) -> Option<Vec<u16>> {
+    if !resolve_name(rt, std::ptr::null_mut(), &vfs_path::dos_to_nt(path), s) {
+        return None;
+    }
+    match rt.changes.resolve(&s.dos, &s.folded) {
+        Some(Resolved::Source { path, .. }) => return Some(path),
+        Some(Resolved::Removed) => return None,
+        None => {}
+    }
+    let view = rt.view();
+    let node = view.snapshot()?.lookup(&s.folded)?;
+    let mut real = Vec::new();
+    (!node.is_dir() && node.write_source_dos(&mut real)).then_some(real)
 }
 
 pub(super) fn dos_to_nt_into(dos: &[u16], out: &mut Vec<u16>) {

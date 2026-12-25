@@ -3,6 +3,7 @@
 
 #![cfg(windows)]
 
+mod child;
 mod cross_volume;
 mod minidump;
 mod module_name;
