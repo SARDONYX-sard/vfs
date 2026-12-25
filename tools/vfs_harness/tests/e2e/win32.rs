@@ -35,7 +35,9 @@ fn a_virtual_directory_behaves_like_a_real_one() {
     let (dll, probe) = build_artifacts();
     let dll = std::env::var_os("VFS_E2E_DLL").map_or(dll, PathBuf::from);
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    // `TEMP` may have a short name (`RUNNER~1`), which some calls expand.
+    let root = tmp.path().canonicalize().unwrap().display().to_string();
+    let root = Path::new(root.trim_start_matches(r"\\?\"));
 
     // Same length: some calls depend on it.
     let real = root.join("real").join("Data");
