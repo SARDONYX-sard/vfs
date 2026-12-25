@@ -86,6 +86,15 @@ pub(super) unsafe extern "system" fn create_process_internal_w(
     )
 }
 
+/// Exported under the C++ name that it has in usvfs: programs that hook
+/// `GetModuleFileNameW` themselves look it up as soon as a `usvfs_x64.dll` is
+/// loaded, and hook this function, not that of kernelbase. Skyrim Together
+/// ends with "Fatal Minhook error" if the name is missing. The name is that of
+/// x64; on x86 the C++ name would differ, and nothing is known to look for it.
+#[cfg_attr(
+    target_arch = "x86_64",
+    unsafe(export_name = "?hook_GetModuleFileNameW@usvfs@@YAKPEAUHINSTANCE__@@PEA_WK@Z")
+)]
 pub(super) unsafe extern "system" fn get_module_file_name_w(
     module: *mut c_void,
     filename: *mut u16,

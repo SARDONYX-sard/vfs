@@ -22,6 +22,8 @@
 //!                          final path and deletes the file through it
 //!   adopt                  read a handle value from stdin (see `xdup`)
 //!   module                 print GetModuleFileNameW of the probe itself
+//!   hookname               hook GetModuleFileNameW as Skyrim Together does under MO2,
+//!                          then print whether the hook ran and what it returned
 //!   bench:<dir>:<iters>    micro benchmark (attributes / open+read / enumerate)
 //! ```
 //!
@@ -31,6 +33,7 @@
 mod apc;
 mod bench;
 mod handles;
+mod module_name;
 
 use std::fmt::Write as _;
 
@@ -104,6 +107,7 @@ fn op(spec: &str, out: &mut String) {
                 .unwrap_or_default();
             writeln!(out, "module = {p}").unwrap();
         }
+        "hookname" => module_name::hook(out),
         "bench" => {
             let (dir, iters) = arg.rsplit_once(':').unwrap_or((arg, "100"));
             bench::bench(dir, iters.parse().unwrap_or(100), out);

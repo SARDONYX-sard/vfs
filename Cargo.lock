@@ -390,6 +390,7 @@ version = "0.1.0"
 name = "vfs_probe"
 version = "0.1.0"
 dependencies = [
+ "vfs_hook",
  "windows-sys 0.101.0",
 ]
 

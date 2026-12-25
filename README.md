@@ -86,7 +86,8 @@ This includes an end-to-end test that hooks a real process.
 ## Limitations
 
 No ProjFS backend (the hook backend implements the whole usvfs API), and the
-C++-only exports of the stock DLL are not provided (MO2 does not use them).
+C++-only exports of the stock DLL are not provided (MO2 does not use them),
+but for `usvfs::hook_GetModuleFileNameW`, which Skyrim Together hooks.
 See [docs/architecture.md](docs/architecture.md#10-not-implemented) for the
 remaining edge cases.
 

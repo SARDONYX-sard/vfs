@@ -5,6 +5,7 @@
 
 mod cross_volume;
 mod minidump;
+mod module_name;
 mod overlay;
 mod remove_dir_all;
 mod runtime_changes;

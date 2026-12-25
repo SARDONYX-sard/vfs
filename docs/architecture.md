@@ -410,7 +410,8 @@ exception continue.
   the whole usvfs API.
 - The C++ exports of the stock DLL (`usvfs::SharedParameters`,
   `CreateHookContext`): they are internal to usvfs and its own proxy, and MO2
-  does not import them.
+  does not import them. Only `usvfs::hook_GetModuleFileNameW` is there (x64):
+  Skyrim Together looks it up if a `usvfs_x64.dll` is loaded, and hooks it.
 - Handles pulled out of another process (`DuplicateHandle` whose source
   process is not the caller) are not tracked: only the process that owns the
   tracked handle can hand it over. Neither are duplicates into a process
