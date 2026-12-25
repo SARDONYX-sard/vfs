@@ -63,19 +63,26 @@ pub(super) unsafe extern "system" fn create_process_internal_w(
     };
     // SAFETY: caller strings are NUL-terminated or null.
     let found = unsafe { program::find(application_name, command_line) };
+    // `None`: not hooked, or a call of our own code.
+    let Some(real) = run(
+        || None,
+        |rt, s| Some(Some(found.and_then(|path| real_file(rt, &path, s)))),
+    ) else {
+        return call(application_name, creation_flags);
+    };
+    let real = real.map(|path| vfs_win::wide_units(&path));
+    // The command line stays as it is: the child sees the virtual path as its
+    // first argument.
+    let program = real.as_ref().map_or(application_name, |path| path.as_ptr());
+    // Not inside `run`: the call looks up the current directory of the child,
+    // which may be virtual too.
+    let ok = call(program, creation_flags | CREATE_SUSPENDED);
+    if ok == 0 || process_information.is_null() {
+        return ok;
+    }
     run(
-        || call(application_name, creation_flags),
-        |rt, s| {
-            // The command line stays as it is: the child sees the virtual path
-            // as its first argument.
-            let real = found
-                .and_then(|path| real_file(rt, &path, s))
-                .map(|path| vfs_win::wide_units(&path));
-            let program = real.as_ref().map_or(application_name, |path| path.as_ptr());
-            let ok = call(program, creation_flags | CREATE_SUSPENDED);
-            if ok == 0 || process_information.is_null() {
-                return Some(ok);
-            }
+        || (),
+        |rt, _| {
             let view = rt.view();
             // SAFETY: caller strings are NUL-terminated or null.
             let (app, cmd) =
@@ -92,9 +99,10 @@ pub(super) unsafe extern "system" fn create_process_internal_w(
                 creation_flags & CREATE_SUSPENDED != 0,
                 &params,
             );
-            Some(ok)
+            Some(())
         },
-    )
+    );
+    ok
 }
 
 /// Exported under the C++ name that it has in usvfs: programs that hook

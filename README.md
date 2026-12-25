@@ -81,7 +81,10 @@ only creates the tag.
 cargo test --workspace
 ```
 
-This includes an end-to-end test that hooks a real process.
+This includes end-to-end tests that hook a real process. One of them compares
+some hundred Win32 calls below a virtual directory with the same calls below a
+real one. `VFS_E2E_DLL=<path of a usvfs_x64.dll>` runs it with another DLL, such as
+the one of usvfs.
 
 ## Limitations
 

@@ -28,6 +28,7 @@
 //!                          command line only (as Chromium does), print what it wrote
 //!   spawnbare:<exe>=<file> the same, without quotes around the path
 //!   spawnapp:<exe>=<file>  the same, with the path as the application name too
+//!   win32:<dir>            many Win32 calls below a directory, see `win32`
 //!   bench:<dir>:<iters>    micro benchmark (attributes / open+read / enumerate)
 //! ```
 //!
@@ -39,6 +40,7 @@ mod bench;
 mod handles;
 mod module_name;
 mod spawn;
+mod win32;
 
 use std::fmt::Write as _;
 
@@ -112,6 +114,7 @@ fn op(spec: &str, out: &mut String) {
                 .unwrap_or_default();
             writeln!(out, "module = {p}").unwrap();
         }
+        "win32" => win32::run(arg, out),
         "hookname" => module_name::hook(out),
         "spawn" | "spawnbare" | "spawnapp" => {
             let (exe, file) = arg.split_once('=').unwrap_or((arg, ""));

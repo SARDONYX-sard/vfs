@@ -24,7 +24,7 @@ use std::ffi::c_void;
 use parking_lot::Mutex;
 use vfs_path::SEP;
 use vfs_win::nt::*;
-use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, QueryDosDeviceW};
 
 use super::{originals, run};
 
@@ -188,6 +188,42 @@ unsafe fn write_object_name(
         (*us).Buffer = text;
     }
     STATUS_SUCCESS
+}
+
+/// The DOS path of a name in the form that [`nt_query_object`] reports
+/// (`\Device\HarddiskVolume3\x` -> `C:\x`), appended to `out`. Windows opens
+/// such names to find the parent of a handle, for the permissions that a file
+/// inherits (`ReplaceFileW`).
+pub(super) fn device_to_dos(name: &[u16], out: &mut Vec<u16>) -> bool {
+    let strip = |name: &'_ [u16], prefix: &str| {
+        let prefix = vfs_path::utf16(prefix);
+        name.get(..prefix.len())
+            .is_some_and(|start| vfs_path::eq_ci(start, &prefix))
+            .then_some(prefix.len())
+    };
+    let name = &name[strip(name, r"\??\GLOBALROOT").unwrap_or(0)..];
+    if let Some(end) = strip(name, r"\Device\Mup\") {
+        out.extend_from_slice(&[SEP, SEP]);
+        out.extend_from_slice(&name[end..]);
+        return true;
+    }
+    if strip(name, r"\Device\HarddiskVolume").is_none() {
+        return false;
+    }
+    // SAFETY: trivial FFI.
+    let drives = unsafe { GetLogicalDrives() };
+    let letters = (0..26u16).filter(|bit| drives & (1 << bit) != 0);
+    for letter in letters.map(|bit| u16::from(b'A') + bit) {
+        let Some(device) = drive_device(letter) else {
+            continue;
+        };
+        if name.get(device.len()) == Some(&SEP) && vfs_path::eq_ci(&name[..device.len()], &device) {
+            out.extend_from_slice(&[letter, u16::from(b':')]);
+            out.extend_from_slice(&name[device.len()..]);
+            return true;
+        }
+    }
+    false
 }
 
 /// NT device path of a drive (`C:` -> `\Device\HarddiskVolume3`), cached.

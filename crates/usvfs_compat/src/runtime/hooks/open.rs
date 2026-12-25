@@ -115,7 +115,7 @@ unsafe fn open_impl(rt: &Runtime, s: &mut Scratch, op: &Open<'_>) -> Option<NTST
     {
         return open_created(rt, s, op);
     }
-    None
+    Some(missing_status(rt, s, op.call_unchanged()))
 }
 
 /// The path was added at runtime: open its recorded physical location.

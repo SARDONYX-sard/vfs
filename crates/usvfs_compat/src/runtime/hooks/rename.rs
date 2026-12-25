@@ -26,7 +26,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use vfs_path::{SEP, fold_into, nt_to_key_input};
+use vfs_path::{SEP, eq_ci, fold_into};
 use vfs_win::nt::rename_info::{NAME, NAME_LENGTH, ROOT};
 use vfs_win::nt::*;
 
@@ -164,6 +164,21 @@ unsafe fn rename_impl(
     if !virtual_destination(rt, s, &req, src.as_deref()) {
         return None;
     }
+    if !req.is_link
+        && let Some(src) = &src
+        && eq_ci(&src.virtual_path, &s.dos)
+    {
+        // The same name, maybe in another case: rename it where it is, the
+        // mappings stay.
+        let mut real = src.real_path.clone();
+        let parent = |path: &[u16]| path.iter().rposition(|&u| u == SEP);
+        real.truncate(parent(&real)?);
+        real.extend_from_slice(&s.dos[parent(&s.dos)?..]);
+        dos_to_nt_into(&real, &mut s.target);
+        // SAFETY: caller contract.
+        let (buf, len) = unsafe { redirected_buffer(info, &s.target) };
+        return Some(call(buf.as_ptr().cast(), len));
+    }
     let redirected = physical_destination(rt, s);
     if !redirected && src.is_none() {
         return None;
@@ -215,7 +230,7 @@ fn virtual_destination(
     req: &Request,
     src: Option<&Tracked>,
 ) -> bool {
-    if !req.root.is_null() || nt_to_key_input(&req.name).is_some() {
+    if !req.root.is_null() || req.name.first() == Some(&SEP) {
         return resolve_name(rt, req.root, &req.name, s);
     }
     if req.name.contains(&SEP) {

@@ -42,10 +42,12 @@ unsafe fn query_by_name_impl(
             // SAFETY: caller contract for `oa`.
             return unsafe { with_redirect(oa, &s.target, call) };
         }
-        Some(Resolved::Removed) => return None,
+        Some(Resolved::Removed) => return Some(missing_status(rt, s, call(oa))),
         None => {}
     }
-    let node = view.snapshot()?.lookup(&s.folded)?;
+    let Some(node) = view.snapshot()?.lookup(&s.folded) else {
+        return Some(missing_status(rt, s, call(oa)));
+    };
     if !node.is_dir() {
         return if source_nt(node, &mut s.target) {
             // SAFETY: caller contract for `oa`.

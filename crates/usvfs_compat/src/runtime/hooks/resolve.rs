@@ -17,6 +17,7 @@ use vfs_core::{NodeRef, Snapshot};
 use vfs_path::{NtKeyInput, SEP, fold_into, nt_to_key_input};
 use vfs_win::nt::*;
 
+use super::names::device_to_dos;
 use super::originals;
 use crate::runtime::changes::Resolved;
 use crate::runtime::dir;
@@ -60,7 +61,11 @@ pub(super) fn resolve_name(rt: &Runtime, root: HANDLE, name: &[u16], s: &mut Scr
                 s.dos.extend_from_slice(&[SEP, SEP]);
                 s.dos.extend_from_slice(r);
             }
-            None => return false,
+            None => {
+                if !device_to_dos(name, &mut s.dos) {
+                    return false;
+                }
+            }
         }
     }
     while s.dos.len() > 2 && s.dos.last() == Some(&SEP) {
@@ -166,6 +171,33 @@ pub(super) fn is_create_disposition(d: u32) -> bool {
 
 pub(super) fn is_not_found(s: NTSTATUS) -> bool {
     s == STATUS_OBJECT_NAME_NOT_FOUND || s == STATUS_OBJECT_PATH_NOT_FOUND
+}
+
+/// The answer `st` of the original call for `s.dos`, which the VFS does not
+/// know. In a directory that only a mod has, the file system misses the
+/// directory (`ERROR_PATH_NOT_FOUND`), the program just the file
+/// (`ERROR_FILE_NOT_FOUND`).
+pub(super) fn missing_status(rt: &Runtime, s: &Scratch, st: NTSTATUS) -> NTSTATUS {
+    if st != STATUS_OBJECT_PATH_NOT_FOUND {
+        return st;
+    }
+    let Some(end) = s.folded.iter().rposition(|&u| u == SEP) else {
+        return st;
+    };
+    let is_dir = match rt.changes.resolve(&s.dos[..end], &s.folded[..end]) {
+        Some(Resolved::Source { path, .. }) => vfs_win::fs::dir_metadata(&path).is_some(),
+        Some(Resolved::Removed) => false,
+        None => rt
+            .view()
+            .snapshot()
+            .and_then(|snap| snap.lookup(&s.folded[..end]).map(|node| node.is_dir()))
+            .unwrap_or(false),
+    };
+    if is_dir {
+        STATUS_OBJECT_NAME_NOT_FOUND
+    } else {
+        st
+    }
 }
 
 /// Does the NT path `nt` exist physically? Asks the original

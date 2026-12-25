@@ -247,7 +247,8 @@ original function.
      handle is registered for merged enumeration (7.3). A `FILE_CREATE` on an
      existing virtual directory fails with a collision instead of creating a
      physical twin.
-   - **miss**: pass the call through unchanged.
+   - **miss**: pass the call through unchanged. If the file system misses the
+     parent directory, but a mod has it, only the file is reported missing.
 4. If the call creates a file (`FILE_CREATE`, `FILE_OPEN_IF`, `FILE_OVERWRITE_IF`,
    `FILE_SUPERSEDE`) and the path does not exist physically, see 7.2.
 
@@ -302,7 +303,9 @@ post the completion packet.
 executable or command line matches the blacklist, and finally resumes it
 (unless the caller asked for `CREATE_SUSPENDED`). The kernel opens the program
 file itself, where no hook sees it, so a program that a mod provides is passed
-by its physical path; the command line keeps the virtual one. `GetModuleFileNameW` uses
+by its physical path; the command line keeps the virtual one. The call runs
+outside the reentrancy guard: Windows checks the directory that the child
+starts in, which may be virtual too. `GetModuleFileNameW` uses
 the inverse table so a DLL loaded from a mod reports its virtual location,
 which is what games and script extenders expect.
 
@@ -343,6 +346,8 @@ re-enumeration after deletes sees the current state.
    mod, a new name goes to the create target (7.2).
 3. The call is made with a rewritten information buffer (absolute NT
    destination, no root handle).
+   A new name that is the old one, maybe in another case, is applied where
+   the file is and leaves the mappings.
 4. On success: `REMOVE` for the old virtual path (rename only), `ADD` for the
    new one, and the handle table is updated so later queries and the final
    close see the new name.
@@ -368,6 +373,11 @@ would report the mod's path. For tracked handles the detours rewrite:
 - `NtQueryObject(ObjectNameInformation)`: the NT device path of the virtual
   path (`\Device\HarddiskVolume3\Game\Data\x.esp`, the device of the
   drive letter is cached).
+
+Windows opens names of that form again: `ReplaceFileW` looks for the parent of a
+handle to compute the permissions that the file inherits, and a file whose parent
+is missing ends without any. So `\Device\HarddiskVolume3\...` and
+`\Device\Mup\...` are resolved like DOS paths.
 
 Together these make `GetFinalPathNameByHandleW` (and so
 `std::fs::canonicalize`, `realpath` and similar) return the virtual path.
@@ -408,6 +418,11 @@ exception continue.
 
 ## 10. Not implemented
 
+- Renaming a directory whose files are in several places (the game directory and
+  a mod, or several mods): only the first of them moves, the files of the others
+  are not shown until the next start. usvfs splits the directory in this case.
+- As in usvfs, a file or directory is created in the create target even if its
+  parent directory does not exist.
 - The ProjFS backend described in the design notes. The hook backend covers
   the whole usvfs API.
 - The C++ exports of the stock DLL (`usvfs::SharedParameters`,

@@ -10,6 +10,7 @@ mod module_name;
 mod overlay;
 mod remove_dir_all;
 mod runtime_changes;
+mod win32;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
