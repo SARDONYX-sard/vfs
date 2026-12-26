@@ -110,7 +110,7 @@ impl OverlayBuilder {
             for c in node.children() {
                 src.clear();
                 let has = c.write_source_dos(&mut src);
-                let fl = c.flags() & NodeFlags::CREATE_TARGET;
+                let fl = c.flags() & NodeFlags::TARGET;
                 let nid = b.add_child(
                     id,
                     c.name(),
@@ -224,6 +224,9 @@ impl OverlayBuilder {
             }
             if n.flags.contains(NodeFlags::CREATE_TARGET) {
                 out.push_str(" [create target]");
+            }
+            if n.flags.contains(NodeFlags::COPY_ON_WRITE) {
+                out.push_str(" [copy on write]");
             }
             out.push('\n');
         }

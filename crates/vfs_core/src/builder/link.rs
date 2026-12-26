@@ -142,12 +142,13 @@ impl OverlayBuilder {
 
     /// Non-recursive part of `usvfsVirtualLinkDirectoryStatic`. The caller
     /// enumerates the source and calls [`Self::add_child`] for the contents.
+    /// `target`: [`NodeFlags::TARGET`] flags for the destination, or none.
     pub fn link_dir(
         &mut self,
         source: &[u16],
         destination: &[u16],
         meta: Metadata,
-        create_target: bool,
+        target: NodeFlags,
         is_physical_dir: &mut dyn FnMut(&[u16]) -> Option<Metadata>,
     ) -> Result<u32, LinkError> {
         let src = normalize_dos(source).ok_or(LinkError::InvalidPath)?;
@@ -157,19 +158,22 @@ impl OverlayBuilder {
         if parents.is_empty() {
             // Linking onto a drive root.
             let id = self.add_child(ROOT, name, true, Some(&src), meta, NodeFlags::empty());
-            self.set_create_target(id, create_target);
+            self.set_target(id, target);
             return Ok(id);
         }
         let parent_path = &dst[..dst.len() - name.len() - 1];
         let parent = self.ensure_dir(parent_path, is_physical_dir)?;
         let id = self.add_child(parent, name, true, Some(&src), meta, NodeFlags::empty());
-        self.set_create_target(id, create_target);
+        self.set_target(id, target);
         Ok(id)
     }
 
-    fn set_create_target(&mut self, id: u32, on: bool) {
-        if on {
-            self.nodes[id as usize].flags |= NodeFlags::CREATE_TARGET;
+    /// The last link of a create target decides whether it copies on write.
+    fn set_target(&mut self, id: u32, target: NodeFlags) {
+        if target.contains(NodeFlags::CREATE_TARGET) {
+            let flags = &mut self.nodes[id as usize].flags;
+            flags.remove(NodeFlags::TARGET);
+            flags.insert(target & NodeFlags::TARGET);
         }
     }
 }

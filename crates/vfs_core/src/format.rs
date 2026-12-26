@@ -104,7 +104,16 @@ bitflags::bitflags! {
         const SOURCE_DERIVED = 1 << 3;
         /// Node is listed in the inverse (source -> virtual) table.
         const INVERSE = 1 << 4;
+        /// With `CREATE_TARGET`: files of other sources below this directory are
+        /// copied here before they are changed.
+        const COPY_ON_WRITE = 1 << 5;
     }
+}
+
+impl NodeFlags {
+    /// What a link says about its destination directory (the other flags
+    /// describe the node itself).
+    pub const TARGET: NodeFlags = NodeFlags::CREATE_TARGET.union(NodeFlags::COPY_ON_WRITE);
 }
 
 /// File metadata cached in the snapshot (FILETIME values as raw u64).

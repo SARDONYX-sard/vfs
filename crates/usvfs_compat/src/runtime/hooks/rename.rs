@@ -30,6 +30,7 @@ use vfs_path::{SEP, eq_ci, fold_into};
 use vfs_win::nt::rename_info::{NAME, NAME_LENGTH, ROOT};
 use vfs_win::nt::*;
 
+use super::copy_on_write::{self, Copy};
 use super::cross_volume::move_across_volumes;
 use super::resolve::*;
 use super::{originals, run};
@@ -179,12 +180,32 @@ unsafe fn rename_impl(
         let (buf, len) = unsafe { redirected_buffer(info, &s.target) };
         return Some(call(buf.as_ptr().cast(), len));
     }
-    let redirected = physical_destination(rt, s);
+    if let Some(src) = &src {
+        if req.is_link && is_protected(rt, src) {
+            // Writes to the new name would change the mod's file. Programs know
+            // this answer from two drives, and copy the file instead.
+            return Some(STATUS_NOT_SAME_DEVICE);
+        }
+        if !req.is_link
+            && src.is_dir
+            && let Err(e) = copy_on_write::fill_renamed_dir(rt, src)
+        {
+            return Some(copy_on_write::status(&e));
+        }
+    }
+    let redirected = physical_destination(rt, s, req.replace_if_exists);
     if !redirected && src.is_none() {
         return None;
     }
 
     let mut st = if redirected {
+        // SAFETY: caller contract.
+        let (buf, len) = unsafe { redirected_buffer(info, &s.target) };
+        call(buf.as_ptr().cast(), len)
+    } else if is_redirected_root(rt, req.root) {
+        // Relative to that handle the name is in the mod, not where the
+        // program means it.
+        dos_to_nt_into(&s.dos, &mut s.target);
         // SAFETY: caller contract.
         let (buf, len) = unsafe { redirected_buffer(info, &s.target) };
         call(buf.as_ptr().cast(), len)
@@ -252,7 +273,7 @@ fn virtual_destination(
 
 /// Where the destination `s.dos` physically goes; leaves its NT path in
 /// `s.target`. False: use the caller's destination unchanged.
-fn physical_destination(rt: &Runtime, s: &mut Scratch) -> bool {
+fn physical_destination(rt: &Runtime, s: &mut Scratch, replace: bool) -> bool {
     let view = rt.view();
     let snap = view.snapshot();
     match rt.changes.resolve(&s.dos, &s.folded) {
@@ -263,13 +284,33 @@ fn physical_destination(rt: &Runtime, s: &mut Scratch) -> bool {
         Some(Resolved::Removed) => snap.is_some_and(|sn| create_redirect(&sn, s, true)),
         None => match snap {
             Some(sn) => match sn.lookup(&s.folded) {
-                // Replacing a mod file: overwrite it in place.
-                Some(node) => !node.is_dir() && source_nt(node, &mut s.target),
+                Some(node) if node.is_dir() => false,
+                Some(node) => match Copy::of(node) {
+                    // The new file covers the mod's one. Without `replace` the
+                    // call must fail, which it does on the mod's file.
+                    Some(copy) if replace && copy.create_parent().is_ok() => {
+                        dos_to_nt_into(&copy.target, &mut s.target);
+                        true
+                    }
+                    // Replacing a mod file: overwrite it in place.
+                    _ => source_nt(node, &mut s.target),
+                },
                 None => create_redirect(&sn, s, false),
             },
             None => false,
         },
     }
+}
+
+/// Is `file` open where a mod has it, below a create target that copies on
+/// write?
+fn is_protected(rt: &Runtime, file: &Tracked) -> bool {
+    let view = rt.view();
+    let node = view
+        .snapshot()
+        .and_then(|snap| snap.lookup(&vfs_path::fold(&file.virtual_path)));
+    node.and_then(Copy::of)
+        .is_some_and(|copy| !eq_ci(&copy.target, &file.real_path))
 }
 
 struct Destination {

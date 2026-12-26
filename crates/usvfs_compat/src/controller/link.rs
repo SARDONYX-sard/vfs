@@ -15,8 +15,8 @@ use vfs_path::{SEP, fold, normalize_dos};
 use vfs_win::fs;
 
 use super::{
-    Controller, LINKFLAG_CREATETARGET, LINKFLAG_FAILIFEXISTS, LINKFLAG_FAILIFSKIPPED,
-    LINKFLAG_RECURSIVE, State, err, link_error_code,
+    Controller, LINKFLAG_COPYONWRITE, LINKFLAG_CREATETARGET, LINKFLAG_FAILIFEXISTS,
+    LINKFLAG_FAILIFSKIPPED, LINKFLAG_RECURSIVE, State, err, link_error_code,
 };
 use crate::log::debug;
 
@@ -68,13 +68,9 @@ impl Controller {
         let st = &mut *st;
         let id = st
             .builder
-            .link_dir(
-                &src,
-                destination,
-                meta,
-                flags & LINKFLAG_CREATETARGET != 0,
-                &mut |p| fs::dir_metadata(p),
-            )
+            .link_dir(&src, destination, meta, target_flags(flags), &mut |p| {
+                fs::dir_metadata(p)
+            })
             .map_err(|e| link_error_code(&e))?;
         let mut result = Ok(());
         if flags & LINKFLAG_RECURSIVE != 0 {
@@ -84,6 +80,17 @@ impl Controller {
         self.wake.notify_all();
         result
     }
+}
+
+/// What the link flags say about the directories of the link.
+fn target_flags(flags: u32) -> NodeFlags {
+    let mut target = NodeFlags::empty();
+    target.set(NodeFlags::CREATE_TARGET, flags & LINKFLAG_CREATETARGET != 0);
+    target.set(
+        NodeFlags::COPY_ON_WRITE,
+        flags & LINKFLAG_CREATETARGET != 0 && flags & LINKFLAG_COPYONWRITE != 0,
+    );
+    target
 }
 
 /// Recursive part of `usvfsVirtualLinkDirectoryStatic`: enumerate the source
@@ -106,14 +113,14 @@ fn link_recursive(st: &mut State, parent: u32, source: &[u16], flags: u32) -> Re
                     }
                     continue;
                 }
-                let extra = if flags & LINKFLAG_CREATETARGET != 0 {
-                    NodeFlags::CREATE_TARGET
-                } else {
-                    NodeFlags::empty()
-                };
-                let cid = st
-                    .builder
-                    .add_child(id, &e.name, true, Some(&child_src), e.meta, extra);
+                let cid = st.builder.add_child(
+                    id,
+                    &e.name,
+                    true,
+                    Some(&child_src),
+                    e.meta,
+                    target_flags(flags),
+                );
                 stack.push((cid, child_src.clone()));
             } else {
                 if st.skip_suffixes.iter().any(|s| folded.ends_with(s)) {

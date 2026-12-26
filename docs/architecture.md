@@ -79,6 +79,11 @@ allocates nothing.
   keeps names stable while priorities change.
 - `LINKFLAG_CREATETARGET` marks a directory as the place where newly created
   files go (MO2's overwrite folder); see section 7.
+- `LINKFLAG_COPYONWRITE` (`0x10000000`, not in usvfs), together with
+  `LINKFLAG_CREATETARGET`: files of the other links are copied into this
+  directory before a program changes them; see 7.8. usvfs ignores flags it does
+  not know, so a manager calls the export `vfsSupportedLinkFlags` (`u32 (void)`,
+  every flag the DLL understands) before it relies on this one.
 - `LINKFLAG_FAILIFEXISTS`, `LINKFLAG_FAILIFSKIPPED` and the skip rules
   (`usvfsAddSkipFileSuffix`, `usvfsAddSkipDirectory`) are applied while
   linking, never on the hot path.
@@ -390,6 +395,38 @@ under its virtual path. The PEB keeps the virtual DOS path, so
 `GetCurrentDirectoryW` reports it, and relative opens (which `ntdll` turns into
 opens relative to the current directory handle) resolve against the virtual
 path.
+
+### 7.8 Copy on write
+
+As usvfs does, a write to an existing virtual file goes to the mod that
+provides it, also when new files go to a create target. A patcher that writes
+over the files of three mods changes those mods for good. With
+`LINKFLAG_COPYONWRITE` on the create target the mods below it keep their files
+(`hooks::copy_on_write`):
+
+| the program | what happens |
+| --- | --- |
+| opens a file to read it | the file of the winning link is opened, no copy |
+| opens it with write access, or truncates it | it is copied into the create target first and the copy is opened; `ADD` makes every hooked process see the copy from then on |
+| deletes it | the same copy is deleted, `REMOVE` hides the virtual path |
+| renames it | the copy is renamed; for a directory, everything it shows is copied first |
+| makes a hard link to it | `STATUS_NOT_SAME_DEVICE`, so programs copy instead: a write through the new name would reach the mod |
+
+A copy gets its final name when it is complete. If it cannot be made, the open
+fails; it never falls back to the mod's file.
+
+A name relative to a directory handle needs care: the handle is the mod's real
+directory, so passing the caller's arguments on would reach files there that
+the overlay has already deleted. Such calls are made with the absolute virtual
+path (`resolve::call_past_overlay`).
+
+Limits:
+
+- the game directory's own files are not in the overlay and are written in
+  place;
+- a deleted or renamed file is back at its old name when the mods are linked
+  again, because the mod still has it;
+- changes of attributes or times alone still reach the mod's file.
 
 ## 8. Logging
 

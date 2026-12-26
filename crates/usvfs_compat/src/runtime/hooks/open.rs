@@ -20,12 +20,16 @@
 //! 3. **creates** of unknown paths go into the overwrite folder (create
 //!    target);
 //! 4. anything else is left to the original call.
+//!
+//! Below a create target that asks for it, an open that could change a mod's
+//! file gets a copy instead (see `copy_on_write`).
 
 use std::ffi::c_void;
 
 use vfs_core::NodeRef;
 use vfs_win::nt::*;
 
+use super::copy_on_write::{self, Copy};
 use super::resolve::*;
 use super::{originals, run};
 use crate::log::debug;
@@ -44,19 +48,30 @@ struct Open<'a> {
     delete_intent: bool,
     /// `FILE_DIRECTORY_FILE`: the caller wants a directory.
     want_dir: bool,
+    /// The access and disposition let the caller change the file's contents.
+    changes_data: bool,
     call: OpenCall<'a>,
 }
 
 impl Open<'_> {
-    /// Call the original on the caller's own path.
-    fn call_unchanged(&self) -> NTSTATUS {
-        (self.call)(self.oa)
+    /// Call the original on the caller's own path, `virtual_path`.
+    fn call_past_overlay(&self, rt: &Runtime, virtual_path: &[u16]) -> NTSTATUS {
+        // SAFETY: `oa` is the hooked API's argument (see `open_impl`).
+        unsafe { call_past_overlay(rt, virtual_path, self.oa, self.call) }
     }
 
     /// Call the original on the NT path `target` instead.
     fn call_redirected(&self, target: &[u16]) -> Option<NTSTATUS> {
         // SAFETY: `oa` is the hooked API's argument (see `open_impl`).
         unsafe { with_redirect(self.oa, target, self.call) }
+    }
+
+    /// Could the caller write, rename or delete an existing file through the
+    /// handle? `FILE_CREATE` fails on one.
+    fn may_change_file(&self) -> bool {
+        !self.want_dir
+            && self.disposition != FILE_CREATE
+            && (self.changes_data || self.delete_intent)
     }
 
     /// The handle a successful call wrote.
@@ -115,7 +130,7 @@ unsafe fn open_impl(rt: &Runtime, s: &mut Scratch, op: &Open<'_>) -> Option<NTST
     {
         return open_created(rt, s, op);
     }
-    Some(missing_status(rt, s, op.call_unchanged()))
+    Some(missing_status(rt, s, op.call_past_overlay(rt, &s.dos)))
 }
 
 /// The path was added at runtime: open its recorded physical location.
@@ -141,6 +156,11 @@ fn open_virtual_file(
     op: &Open<'_>,
     node: NodeRef<'_>,
 ) -> Option<NTSTATUS> {
+    if op.may_change_file()
+        && let Some(copy) = Copy::of(node)
+    {
+        return open_copy(rt, s, op, &copy);
+    }
     if !source_nt(node, &mut s.target) {
         return None;
     }
@@ -154,6 +174,24 @@ fn open_virtual_file(
         op.track(rt, &s.dos, nt_to_dos(&s.target), false);
     }
     Some(st)
+}
+
+/// A file of the snapshot that the caller may change: open a copy in the
+/// create target, which provides the file from now on.
+fn open_copy(rt: &Runtime, s: &mut Scratch, op: &Open<'_>, copy: &Copy) -> Option<NTSTATUS> {
+    let is_new = match copy.create_file(op.disposition) {
+        Ok(is_new) => is_new,
+        Err(e) => return Some(copy_on_write::status(&e)),
+    };
+    dos_to_nt_into(&copy.target, &mut s.target);
+    let st = op.call_redirected(&s.target);
+    if st.is_some_and(nt_success) {
+        rt.record_change(&s.dos, Some(&copy.target), false);
+        op.track(rt, &s.dos, copy.target.clone(), false);
+    } else if is_new {
+        copy.discard();
+    }
+    st
 }
 
 /// A directory of the snapshot. Open the physical directory if it exists,
@@ -170,8 +208,10 @@ fn open_virtual_dir(
     // create a physical twin: pretend the physical open failed.
     let mut st = if op.disposition == FILE_CREATE && node.has_source() {
         STATUS_OBJECT_NAME_NOT_FOUND
+    } else if let Some(st) = open_dir_copy(rt, s, op, node, view) {
+        return Some(st);
     } else {
-        op.call_unchanged()
+        op.call_past_overlay(rt, &s.dos)
     };
     let mut virtual_only = false;
     if is_not_found(st) && node.has_source() && source_nt(node, &mut s.target) {
@@ -191,6 +231,48 @@ fn open_virtual_dir(
     );
     if let Some(real) = dir_real_path(rt, s, op, virtual_only) {
         op.track(rt, &s.dos, real, true);
+    }
+    Some(st)
+}
+
+/// A directory that only mods have, opened for a rename or delete below a
+/// create target that copies on write: open an empty copy. The files in it are
+/// copied when they are opened, or by the rename.
+///
+/// Decided before the caller's own path is tried: relative to the handle of a
+/// redirected directory that path is the mod's directory (`remove_dir_all`,
+/// see [`dir_real_path`]).
+fn open_dir_copy(
+    rt: &Runtime,
+    s: &mut Scratch,
+    op: &Open<'_>,
+    node: NodeRef<'_>,
+    view: &std::sync::Arc<SnapView>,
+) -> Option<NTSTATUS> {
+    if !op.delete_intent {
+        return None;
+    }
+    let copy = Copy::of(node)?;
+    dos_to_nt_into(&s.dos, &mut s.tmp);
+    if physically_exists(&s.tmp) {
+        return None;
+    }
+
+    if let Err(e) = copy.create_dir() {
+        return Some(copy_on_write::status(&e));
+    }
+    dos_to_nt_into(&copy.target, &mut s.target);
+    let st = op.call_redirected(&s.target)?;
+    if nt_success(st) {
+        rt.dirs.insert(
+            op.handle(),
+            &s.dos,
+            &s.folded,
+            node.index(),
+            view.clone(),
+            true,
+        );
+        op.track(rt, &s.dos, copy.target, true);
     }
     Some(st)
 }
@@ -273,6 +355,7 @@ pub(super) unsafe extern "system" fn nt_create_file(
         disposition,
         delete_intent: desired_access & DELETE != 0 || options & FILE_DELETE_ON_CLOSE != 0,
         want_dir: options & FILE_DIRECTORY_FILE != 0,
+        changes_data: copy_on_write::changes_data(desired_access, disposition),
         call: &call,
     };
     // SAFETY: `oa` / `file_handle` are the hooked call's arguments.
@@ -298,6 +381,7 @@ pub(super) unsafe extern "system" fn nt_open_file(
         disposition: FILE_OPEN,
         delete_intent: desired_access & DELETE != 0 || options & FILE_DELETE_ON_CLOSE != 0,
         want_dir: options & FILE_DIRECTORY_FILE != 0,
+        changes_data: copy_on_write::changes_data(desired_access, FILE_OPEN),
         call: &call,
     };
     // SAFETY: `oa` / `file_handle` are the hooked call's arguments.

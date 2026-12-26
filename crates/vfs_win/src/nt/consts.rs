@@ -71,6 +71,13 @@ pub const SL_RETURN_SINGLE_ENTRY: u32 = 0x2;
 pub const SL_INDEX_SPECIFIED: u32 = 0x4;
 pub const SL_RETURN_ON_DISK_ENTRIES_ONLY: u32 = 0x8;
 
+// Access rights that let a program change a file
+pub const FILE_WRITE_DATA: u32 = 0x0002;
+pub const FILE_APPEND_DATA: u32 = 0x0004;
+pub const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+pub const GENERIC_ALL: u32 = 0x1000_0000;
+pub const GENERIC_WRITE: u32 = 0x4000_0000;
+
 // Create dispositions
 pub const FILE_SUPERSEDE: u32 = 0;
 pub const FILE_OPEN: u32 = 1;
@@ -111,6 +118,8 @@ pub const DUPLICATE_SAME_ACCESS: u32 = 0x2;
 pub const STATUS_NOT_SAME_DEVICE: NTSTATUS = 0xC000_00D4u32 as i32;
 pub const STATUS_OBJECT_NAME_COLLISION: NTSTATUS = 0xC000_0035u32 as i32;
 pub const STATUS_ACCESS_DENIED: NTSTATUS = 0xC000_0022u32 as i32;
+pub const STATUS_SHARING_VIOLATION: NTSTATUS = 0xC000_0043u32 as i32;
+pub const STATUS_DISK_FULL: NTSTATUS = 0xC000_007Fu32 as i32;
 pub const FILE_DISPOSITION_INFORMATION_CLASS: u32 = 13;
 /// `FILE_RENAME_REPLACE_IF_EXISTS` (flags of the `Ex` rename classes).
 pub const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x1;

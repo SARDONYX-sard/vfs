@@ -7,12 +7,14 @@
 //!   exists:<path>          print true/false
 //!   size:<path>            print metadata length
 //!   write:<path>=<text>    create/overwrite a file
+//!   append:<path>=<text>   write at the end of an existing file
 //!   delete:<path>          delete a file
 //!   rmdir:<path>           remove an empty directory
 //!   rmtree:<path>          remove a directory recursively
 //!   mkdir:<path>           create a directory
 //!   rename:<from>=<to>     rename / move
 //!   copy:<from>=<to>       copy a file
+//!   hardlink:<file>=<new>  give a file a second name
 //!   final:<path>           canonical path (GetFinalPathNameByHandleW)
 //!   cd:<dir>               set the current directory
 //!   cwd                    print the current directory
@@ -80,6 +82,13 @@ fn op(spec: &str, out: &mut String) {
                 Err(e) => writeln!(out, "write {path} ! {}", e.kind()).unwrap(),
             }
         }
+        "append" => {
+            use std::io::Write as _;
+            let (path, text) = arg.split_once('=').unwrap_or((arg, ""));
+            let file = std::fs::OpenOptions::new().append(true).open(path);
+            let done = file.and_then(|mut f| f.write_all(text.as_bytes()));
+            report(out, "append", path, done);
+        }
         "delete" => report(out, "delete", arg, std::fs::remove_file(arg)),
         "rmdir" => report(out, "rmdir", arg, std::fs::remove_dir(arg)),
         "rmtree" => report(out, "rmtree", arg, std::fs::remove_dir_all(arg)),
@@ -91,6 +100,10 @@ fn op(spec: &str, out: &mut String) {
         "copy" => {
             let (from, to) = arg.split_once('=').unwrap_or((arg, ""));
             report(out, "copy", from, std::fs::copy(from, to).map(|_| ()));
+        }
+        "hardlink" => {
+            let (file, new) = arg.split_once('=').unwrap_or((arg, ""));
+            report(out, "hardlink", file, std::fs::hard_link(file, new));
         }
         "final" => match std::fs::canonicalize(arg) {
             Ok(p) => writeln!(out, "final {arg} = {}", p.display()).unwrap(),

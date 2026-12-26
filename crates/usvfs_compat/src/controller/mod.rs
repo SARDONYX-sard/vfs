@@ -33,6 +33,17 @@ pub const LINKFLAG_MONITORCHANGES: u32 = 0x2;
 pub const LINKFLAG_CREATETARGET: u32 = 0x4;
 pub const LINKFLAG_RECURSIVE: u32 = 0x8;
 pub const LINKFLAG_FAILIFSKIPPED: u32 = 0x10;
+/// Not in usvfs, far from its flags. With `LINKFLAG_CREATETARGET`: a file that
+/// another link provides is copied into this directory before it is changed.
+pub const LINKFLAG_COPYONWRITE: u32 = 0x1000_0000;
+
+/// Every flag a link understands.
+pub const LINKFLAGS: u32 = LINKFLAG_FAILIFEXISTS
+    | LINKFLAG_MONITORCHANGES
+    | LINKFLAG_CREATETARGET
+    | LINKFLAG_RECURSIVE
+    | LINKFLAG_FAILIFSKIPPED
+    | LINKFLAG_COPYONWRITE;
 
 /// Win32 error codes used by the API.
 pub mod err {

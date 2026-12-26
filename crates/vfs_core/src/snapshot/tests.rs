@@ -33,7 +33,7 @@ fn sample() -> OverlayBuilder {
             &utf16(r"D:\mods\A"),
             &utf16(r"C:\Game\Data"),
             dir_meta(),
-            false,
+            NodeFlags::empty(),
             &mut physical,
         )
         .unwrap();
@@ -67,7 +67,7 @@ fn sample() -> OverlayBuilder {
             &utf16(r"D:\mods\B"),
             &utf16(r"C:\Game\Data"),
             dir_meta(),
-            false,
+            NodeFlags::empty(),
             &mut physical,
         )
         .unwrap();
@@ -100,7 +100,7 @@ fn sample() -> OverlayBuilder {
         &utf16(r"D:\overwrite"),
         &utf16(r"C:\Game\Data"),
         dir_meta(),
-        true,
+        NodeFlags::CREATE_TARGET,
         &mut physical,
     )
     .unwrap();
@@ -251,7 +251,7 @@ fn many_nodes_lookup() {
             &utf16(r"D:\m"),
             &utf16(r"C:\Game\Data"),
             dir_meta(),
-            false,
+            NodeFlags::empty(),
             &mut physical,
         )
         .unwrap();

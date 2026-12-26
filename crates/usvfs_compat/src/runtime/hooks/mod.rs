@@ -67,10 +67,12 @@
 //! * [`lifetime`]: `NtClose`, `NtDuplicateObject` (handle bookkeeping,
 //!   delete detection).
 //! * [`rename`] / [`cross_volume`]: `NtSetInformationFile` renames and links.
+//! * [`copy_on_write`]: copies instead of changes to the files of mods.
 //! * [`names`]: `NtQueryInformationFile` / `NtQueryObject` (handle names).
 //! * [`process`]: `CreateProcessInternalW`, `GetModuleFileNameW` (kernelbase).
 
 mod attributes;
+mod copy_on_write;
 mod cross_volume;
 mod dir_query;
 mod lifetime;

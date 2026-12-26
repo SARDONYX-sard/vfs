@@ -139,7 +139,7 @@ impl OverlayBuilder {
     /// source + `\` + name (the common case inside a linked directory) is
     /// not stored: `SOURCE_DERIVED` rebuilds it from the parent at lookup.
     fn source_flags(&self, old: u32, b: &BNode, strings: &mut Strings) -> (NodeFlags, StrRef) {
-        let fl = b.flags & (NodeFlags::DIR | NodeFlags::CREATE_TARGET);
+        let fl = b.flags & (NodeFlags::DIR | NodeFlags::TARGET);
         let Some(src) = &b.source else {
             return (fl, StrRef::default());
         };

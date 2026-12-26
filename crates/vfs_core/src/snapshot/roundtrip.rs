@@ -1,4 +1,5 @@
 use super::*;
+use crate::NodeFlags;
 use crate::OverlayBuilder;
 use crate::format::Metadata;
 use vfs_path::{fold, utf16};
@@ -17,7 +18,7 @@ fn builder_from_snapshot_roundtrip() {
             &utf16(r"D:\m"),
             &utf16(r"C:\G\Data"),
             Metadata::default(),
-            true,
+            NodeFlags::CREATE_TARGET,
             &mut phys,
         )
         .unwrap();

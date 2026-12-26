@@ -53,6 +53,14 @@ pub unsafe extern "system" fn usvfsVirtualLinkDirectoryStatic(
     })
 }
 
+/// Every `LINKFLAG_*` this DLL understands. Not in usvfs, which ignores flags
+/// it does not know: a manager that relies on `LINKFLAG_COPYONWRITE` looks for
+/// this export first.
+#[unsafe(no_mangle)]
+pub extern "system" fn vfsSupportedLinkFlags() -> u32 {
+    controller::LINKFLAGS
+}
+
 /// # Safety
 /// `size` must be valid; `buffer` null or valid for `*size` bytes.
 #[unsafe(no_mangle)]

@@ -25,6 +25,8 @@ use windows_sys::Win32::System::Threading::{
 
 pub const LINKFLAG_FAILIFEXISTS: u32 = 0x1;
 pub const LINKFLAG_CREATETARGET: u32 = 0x4;
+/// Only in this DLL, not in usvfs.
+pub const LINKFLAG_COPYONWRITE: u32 = 0x1000_0000;
 pub const LINKFLAG_RECURSIVE: u32 = 0x8;
 
 type Bool = i32;

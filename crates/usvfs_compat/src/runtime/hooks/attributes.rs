@@ -35,6 +35,8 @@ unsafe fn query_by_name_impl(
     if !unsafe { resolve(rt, oa, s) } {
         return None;
     }
+    // SAFETY: caller contract for `oa`.
+    let past_overlay = |s: &Scratch| unsafe { call_past_overlay(rt, &s.dos, oa, call) };
     let view = rt.view();
     match rt.changes.resolve(&s.dos, &s.folded) {
         Some(Resolved::Source { path, .. }) => {
@@ -42,11 +44,11 @@ unsafe fn query_by_name_impl(
             // SAFETY: caller contract for `oa`.
             return unsafe { with_redirect(oa, &s.target, call) };
         }
-        Some(Resolved::Removed) => return Some(missing_status(rt, s, call(oa))),
+        Some(Resolved::Removed) => return Some(missing_status(rt, s, past_overlay(s))),
         None => {}
     }
     let Some(node) = view.snapshot()?.lookup(&s.folded) else {
-        return Some(missing_status(rt, s, call(oa)));
+        return Some(missing_status(rt, s, past_overlay(s)));
     };
     if !node.is_dir() {
         return if source_nt(node, &mut s.target) {
@@ -57,7 +59,7 @@ unsafe fn query_by_name_impl(
         };
     }
     // Directory: the physical one if it exists, else its mod copy.
-    let st = call(oa);
+    let st = past_overlay(s);
     if is_not_found(st) && source_nt(node, &mut s.target) {
         // SAFETY: caller contract for `oa`.
         return unsafe { with_redirect(oa, &s.target, call) };

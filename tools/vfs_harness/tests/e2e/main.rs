@@ -4,6 +4,7 @@
 #![cfg(windows)]
 
 mod child;
+mod copy_on_write;
 mod cross_volume;
 mod minidump;
 mod module_name;

@@ -14,7 +14,7 @@
 //!   case-insensitive), always the same length as its DOS form.
 
 use vfs_core::{NodeRef, Snapshot};
-use vfs_path::{NtKeyInput, SEP, fold_into, nt_to_key_input};
+use vfs_path::{NtKeyInput, SEP, eq_ci, fold_into, nt_to_key_input};
 use vfs_win::nt::*;
 
 use super::names::device_to_dos;
@@ -158,6 +158,42 @@ pub(super) unsafe fn with_redirect<R>(
     // SAFETY: caller contract; the redirected copy lives only for this call.
     let attrs = unsafe { ObjectAttributes::redirect(oa, &name) };
     Some(f(attrs.as_ptr()))
+}
+
+/// Is `root` a directory handle that the VFS opened somewhere else (in a mod)?
+pub(super) fn is_redirected_root(rt: &Runtime, root: HANDLE) -> bool {
+    !root.is_null()
+        && rt
+            .files
+            .get(root)
+            .is_some_and(|t| !eq_ci(&t.real_path, &t.virtual_path))
+}
+
+/// Call the original for the path the program asked for, past the overlay.
+///
+/// The caller's own arguments say that, except relative to a redirected
+/// directory handle: they would then name the mod's file, also one that was
+/// deleted from the overlay and only the mod still has. `virtual_path` is the
+/// resolved path (`s.dos`).
+///
+/// # Safety
+/// `oa` must be the valid `OBJECT_ATTRIBUTES` a hooked API received.
+pub(super) unsafe fn call_past_overlay(
+    rt: &Runtime,
+    virtual_path: &[u16],
+    oa: *const OBJECT_ATTRIBUTES,
+    call: OpenCall<'_>,
+) -> NTSTATUS {
+    // SAFETY: caller contract.
+    let root = unsafe { (*oa).RootDirectory };
+    if is_redirected_root(rt, root) {
+        let target = vfs_path::dos_to_nt(virtual_path);
+        // SAFETY: caller contract.
+        if let Some(st) = unsafe { with_redirect(oa, &target, call) } {
+            return st;
+        }
+    }
+    call(oa)
 }
 
 /// `CreateDisposition` values of `NtCreateFile` that may create a file
