@@ -12,6 +12,7 @@
 //! `usvfsCreateProcessHooked` publishes synchronously), so linking N files
 //! costs O(N) instead of O(N^2) re-serialisation.
 
+mod copies;
 mod link;
 
 use std::sync::Arc;
@@ -188,10 +189,10 @@ pub fn disconnect() {
         c.stop.store(true, Ordering::Release);
         c.wake.notify_all();
         c.control.block().user_count.fetch_sub(1, Ordering::AcqRel);
-        drop(c);
         if let Some(h) = PUBLISHER.lock().take() {
             let _ = h.join();
         }
+        c.remove_unchanged_copies(&c.state.lock());
         debug!("vfs disconnected");
     }
 }
@@ -275,11 +276,26 @@ impl Controller {
 
     pub fn clear_mappings(&self) {
         let mut st = self.state.lock();
+        self.remove_unchanged_copies(&st);
         st.builder.clear();
         // Runtime changes of the last session are relinked by the caller.
         let instance = self.params.read().instance().to_owned();
         st.delta = open_delta(&self.control, &instance, true);
         self.changed(&mut st);
+    }
+
+    /// Call before the snapshot or the delta log of the session is dropped.
+    fn remove_unchanged_copies(&self, st: &State) {
+        let (Some(published), Some(delta)) = (&st.published, &st.delta) else {
+            return;
+        };
+        if !self.control.live_processes().is_empty() {
+            return;
+        }
+        // SAFETY: `publish` built it or `load_published` validated it, and
+        // published generations are immutable.
+        let snapshot = unsafe { Snapshot::from_validated(published.bytes()) };
+        copies::remove_unchanged(snapshot, delta);
     }
 
     pub fn dump(&self) -> String {

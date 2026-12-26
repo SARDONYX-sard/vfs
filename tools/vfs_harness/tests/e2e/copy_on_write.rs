@@ -186,3 +186,58 @@ fn mods_keep_their_files() {
     let base = std::fs::read_to_string(data.join("base.txt")).unwrap();
     assert_eq!(base, "in place");
 }
+
+/// A program that opens files for writing and only reads them (C++'s
+/// `std::fstream` does) leaves no copies: they would cover newer files of the
+/// mod in the next session.
+#[test]
+fn unchanged_copies_go() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (dll, probe) = build_artifacts();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let data = root.join("game").join("Data");
+    write(&data.join("base.txt"), "base");
+    let mod_a = root.join("modA");
+    write(&mod_a.join("top.txt"), "top");
+    write(&mod_a.join("new").join("sub").join("read.txt"), "read");
+    write(&mod_a.join("new").join("changed.txt"), "changed");
+    write(&mod_a.join("had").join("read.txt"), "read");
+    let output = root.join("output");
+    std::fs::create_dir_all(output.join("had")).unwrap();
+
+    let d = data.display().to_string();
+    let files = [
+        r"top.txt",
+        r"new\sub\read.txt",
+        r"new\changed.txt",
+        r"had\read.txt",
+    ];
+    let mut ops = files.map(|f| format!(r"readrw:{d}\{f}")).to_vec();
+    ops.push(format!(r"append:{d}\new\changed.txt=+more"));
+    {
+        // SAFETY: our own usvfs-compatible DLL.
+        let vfs = unsafe { Usvfs::load(&dll, "vfs_e2e_unchanged_copies", 0) }.unwrap();
+        link(&vfs, &[&mod_a], &output, &data);
+        let lines = run_probe(&vfs, &probe, root, "out1.txt", &ops);
+        check(
+            &lines,
+            &[
+                format!(r"readrw {d}\top.txt = top"),
+                format!(r"readrw {d}\new\sub\read.txt = read"),
+                format!(r"readrw {d}\new\changed.txt = changed"),
+                format!(r"readrw {d}\had\read.txt = read"),
+                format!(r"append {d}\new\changed.txt = ok"),
+            ],
+            &vfs,
+        );
+        // Programs started later in the session still find the copies.
+        assert_eq!(contents(&output).len(), files.len());
+    }
+
+    let changed = (r"new\changed.txt".to_owned(), "changed+more".to_owned());
+    assert_eq!(contents(&output), [changed]);
+    assert!(!output.join("new").join("sub").exists(), "made for a copy");
+    assert!(output.join("had").is_dir(), "was there before");
+    assert_eq!(contents(&mod_a).len(), files.len());
+}

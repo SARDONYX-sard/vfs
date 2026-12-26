@@ -79,7 +79,8 @@ only creates the tag.
 
 `LINKFLAG_COPYONWRITE` (`0x10000000`) on the create target keeps the files of
 the mods as they are: a program that changes one changes a copy in the create
-target. `vfsSupportedLinkFlags()` tells a mod manager whether the DLL has it.
+target. Copies that nobody changed are removed when the session ends.
+`vfsSupportedLinkFlags()` tells a mod manager whether the DLL has it.
 MO2 does not use it. See
 [docs/architecture.md](docs/architecture.md#78-copy-on-write).
 

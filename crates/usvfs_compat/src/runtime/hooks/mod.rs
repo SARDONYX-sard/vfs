@@ -72,7 +72,7 @@
 //! * [`process`]: `CreateProcessInternalW`, `GetModuleFileNameW` (kernelbase).
 
 mod attributes;
-mod copy_on_write;
+pub(crate) mod copy_on_write;
 mod cross_volume;
 mod dir_query;
 mod lifetime;

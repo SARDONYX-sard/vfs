@@ -415,6 +415,13 @@ over the files of three mods changes those mods for good. With
 A copy gets its final name when it is complete. If it cannot be made, the open
 fails; it never falls back to the mod's file.
 
+Many programs open a file for writing and only read it: C++'s `std::fstream`
+asks for both. Their copies would cover the files of the mods in the next
+session, also when a mod has a newer one by then. So `usvfsDisconnectVFS` and
+`usvfsClearVirtualMappings` remove every copy of the session that still has
+the size, the time and the bytes of the mod's file, with the directories made
+for it (`controller::copies`). They remove nothing while a hooked process runs.
+
 A name relative to a directory handle needs care: the handle is the mod's real
 directory, so passing the caller's arguments on would reach files there that
 the overlay has already deleted. Such calls are made with the absolute virtual

@@ -152,12 +152,14 @@ impl Control {
         }
     }
 
-    pub fn processes(&self) -> Vec<u32> {
+    /// The hooked processes that still run: one that was killed never
+    /// unregistered itself.
+    pub fn live_processes(&self) -> Vec<u32> {
         self.block()
             .pids
             .iter()
             .map(|p| p.load(Ordering::Acquire))
-            .filter(|&p| p != 0)
+            .filter(|&p| p != 0 && vfs_win::process::is_alive(p))
             .collect()
     }
 }

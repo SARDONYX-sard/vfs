@@ -20,11 +20,8 @@ use crate::spawn;
 
 fn live_processes() -> Vec<u32> {
     controller::current()
-        .map(|c| c.control.processes())
+        .map(|c| c.control.live_processes())
         .unwrap_or_default()
-        .into_iter()
-        .filter(|&p| vfs_win::process::is_alive(p))
-        .collect()
 }
 
 /// # Safety

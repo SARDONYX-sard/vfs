@@ -3,6 +3,7 @@
 //! ```text
 //! vfs_probe --out <file> <op>...
 //!   read:<path>            print file content
+//!   readrw:<path>          the same, opened for writing too (as `std::fstream` does)
 //!   list:<dir>             print sorted entry names (dirs get a trailing '\')
 //!   exists:<path>          print true/false
 //!   size:<path>            print metadata length
@@ -53,6 +54,13 @@ fn op(spec: &str, out: &mut String) {
             Ok(s) => writeln!(out, "read {arg} = {}", s.trim_end()).unwrap(),
             Err(e) => writeln!(out, "read {arg} ! {}", e.kind()).unwrap(),
         },
+        "readrw" => {
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(arg);
+            match file.and_then(std::io::read_to_string) {
+                Ok(s) => writeln!(out, "readrw {arg} = {}", s.trim_end()).unwrap(),
+                Err(e) => writeln!(out, "readrw {arg} ! {}", e.kind()).unwrap(),
+            }
+        }
         "list" => match std::fs::read_dir(arg) {
             Ok(rd) => {
                 let mut names: Vec<String> = rd
